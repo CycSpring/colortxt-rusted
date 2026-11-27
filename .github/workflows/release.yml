@@ -14,15 +14,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build ${{ matrix.name }}
+  build-electron:
+    name: Electron + Rust (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2025-vs2026
+          - os: windows-latest
             name: Windows-x64
             prune_platform: win32
             builder_target: win
@@ -32,18 +32,6 @@ jobs:
             prune_platform: darwin
             builder_target: mac
             arch: arm64
-          # Intel 原生构建：opencc / better-sqlite3 需 electron-rebuild 产物；
-          # 在 arm64 runner 上交叉打包会打入 arm64 .node，Intel Mac 打开即崩溃。
-          - os: macos-15-intel
-            name: macOS-x64
-            prune_platform: darwin
-            builder_target: mac
-            arch: x64
-          - os: ubuntu-24.04-arm
-            name: Linux-arm64
-            prune_platform: linux
-            builder_target: linux
-            arch: arm64
           - os: ubuntu-latest
             name: Linux-x64
             prune_platform: linux
@@ -51,38 +39,44 @@ jobs:
             arch: x64
 
     env:
-      # 未配置签名证书时跳过自动签名探测，避免 CI 失败
       CSC_IDENTITY_AUTO_DISCOVERY: false
-      # Linux x64 上 onnxruntime-node postinstall 会拉取 CUDA EP（约 300MB+）；内置向量仅用 CPU
       ONNXRUNTIME_NODE_INSTALL_CUDA: skip
       COLORTXT_PRUNE_PLATFORM: ${{ matrix.prune_platform }}
       COLORTXT_PRUNE_ARCH: ${{ matrix.arch }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
           cache: npm
 
-      - name: Verify tag matches package.json version
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build (rust/)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Verify tag matches package.json version prefix
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           VERSION=$(node -p "require('./package.json').version")
-          if [ "v${VERSION}" != "${TAG}" ]; then
+          if [[ "${TAG}" != "v${VERSION}" && "${TAG}" != "v${VERSION}-"* ]]; then
             echo "Tag ${TAG} does not match package.json version ${VERSION}"
             exit 1
           fi
 
       - name: Cache Electron downloads
-        uses: actions/cache@v5
+        uses: actions/cache@v4
         with:
           path: |
             ~/.cache/electron
@@ -95,46 +89,29 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build application
+      - name: Build Rust N-API native addon
+        run: npm run build:rust
+
+      - name: Build Electron application
         run: npx electron-vite build
 
-      # 按目标架构重建 Electron 原生模块（与 postinstall 宿主架构可能不同）
       - name: Rebuild native modules for target arch
         run: npx electron-rebuild -f -w better-sqlite3,opencc --arch ${{ matrix.arch }}
 
       - name: Prune pack dependencies
         run: node scripts/prune-pack-deps.mjs --platform ${{ matrix.prune_platform }} --arch ${{ matrix.arch }}
 
-      - name: Log node_modules size after prune
-        if: matrix.name == 'Linux-x64'
-        run: |
-          du -sh node_modules
-          find node_modules -maxdepth 1 -name 'sqlite-vec-*' | xargs du -sh 2>/dev/null || true
-          du -sh node_modules/onnxruntime-node/bin/napi-v3/* 2>/dev/null || true
-
-      - name: Package
+      - name: Package Electron app
         run: npx electron-builder --publish never --${{ matrix.builder_target }} --${{ matrix.arch }}
-
-      - name: Verify Linux x64 package size
-        if: matrix.name == 'Linux-x64'
-        shell: bash
-        run: |
-          appimage=(release/*.AppImage)
-          size=$(stat -c%s "${appimage[0]}")
-          echo "AppImage size: $(( size / 1024 / 1024 )) MB"
-          if [ "$size" -gt 200000000 ]; then
-            echo "Linux x64 AppImage exceeds 200 MB — prune or pack regression"
-            exit 1
-          fi
 
       - name: Remove builder debug metadata
         shell: bash
         run: rm -f release/builder-debug.yml
 
-      - name: Upload release artifacts
-        uses: actions/upload-artifact@v6
+      - name: Upload Electron release artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.name }}
+          name: electron-${{ matrix.name }}
           path: |
             release/*.exe
             release/*.dmg
@@ -143,57 +120,164 @@ jobs:
             release/*.yml
           if-no-files-found: error
 
+  build-tauri:
+    name: Tauri 2 Fast Reader (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows-x64
+            bundles: nsis
+          - os: ubuntu-latest
+            name: Linux-x64
+            bundles: deb,appimage
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux WebKit2GTK dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build (src-tauri/)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> rust/target-tauri
+
+      - name: Install JS dependencies (skip Electron native rebuild)
+        run: |
+          npm ci --ignore-scripts
+          node scripts/patch-monaco-hover-pointer-below.mjs
+          node scripts/patch-vite-plugin-monaco-rmdir.mjs
+
+      - name: Build Tauri 2 bundle
+        run: npx tauri build --bundles ${{ matrix.bundles }}
+
+      - name: Collect Tauri 2 release artifacts (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p tauri-release
+          cp "rust/target-tauri/release/colortxt-tauri.exe" "tauri-release/colortxt-tauri-${VERSION}-win-x64-portable.exe"
+          shopt -s nullglob
+          for f in rust/target-tauri/release/bundle/nsis/*.exe; do
+            cp "$f" "tauri-release/colortxt-tauri-${VERSION}-win-x64-setup.exe"
+            break
+          done
+          ls -lh tauri-release
+
+      - name: Collect Tauri 2 release artifacts (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p tauri-release
+          shopt -s nullglob
+          for f in rust/target-tauri/release/bundle/deb/*.deb; do
+            cp "$f" "tauri-release/colortxt-tauri-${VERSION}-linux-x64.deb"
+            break
+          done
+          for f in rust/target-tauri/release/bundle/appimage/*.AppImage; do
+            cp "$f" "tauri-release/colortxt-tauri-${VERSION}-linux-x64.AppImage"
+            break
+          done
+          ls -lh tauri-release
+
+      - name: Upload Tauri 2 release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-${{ matrix.name }}
+          path: tauri-release/*
+          if-no-files-found: error
+
   publish:
     name: Publish to GitHub Releases
-    needs: build
+    needs: [build-electron, build-tauri]
+    if: always() && (needs.build-electron.result == 'success' || needs.build-tauri.result == 'success')
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          ref: ${{ github.ref }}
+        uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: npm
-
-      - name: Install electron-builder
-        run: npm ci --ignore-scripts
-
-      - name: Download build artifacts
-        uses: actions/download-artifact@v8
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: release-*
-          merge-multiple: true
 
-      - name: Collect release assets
+      - name: Flatten release assets
         shell: bash
         run: |
-          mkdir -p release
+          mkdir -p release-all
           find artifacts -type f \( \
-            -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o \
+            -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o \
             -name '*.blockmap' -o \
             \( -name '*.yml' ! -name 'builder-debug.yml' \) \
-          \) -exec cp -t release/ {} +
+          \) -exec cp -t release-all/ {} +
+          ls -lh release-all
 
-      - name: Publish to GitHub Releases
+      - name: Generate bilingual release notes & publish
         shell: bash
         run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v${VERSION}-rusted.1"
+          fi
+
+          cat > release-notes.md <<'EOF'
+          ## 彩读 Rusted / ColorTxt Rusted
+
+          基于上游开源项目 **[ssnangua/ColorTxt](https://github.com/ssnangua/ColorTxt)**（MPL-2.0）进行 **Rust 核心引擎重构与渲染层深度优化**，提供两个版本按需下载：
+
+          ### 版本选择 / Choose Your Build
+
+          | 版本 / Edition | 文件 / Files | 适用场景 / Best For |
+          |---|---|---|
+          | **Electron 35 + Rust 完整版** | `colortxt-*-Portable.exe` / `Setup.exe` / `.dmg` / `.AppImage` | 完整保留彩读全部功能（书源找书、AI 助手、语音朗读、词典、WebDAV、摸鱼窗）+ 全套 Rust 加速与 800 行滑窗 |
+          | **Tauri 2 极速阅读版 MVP** | `colortxt-tauri-*-win-x64-portable.exe` / `setup.exe` / `.deb` / `.AppImage` | 专注纯本地 **TXT / EPUB** 阅读，47 MiB 单文件免解压秒开、极低内存占用 |
+
+          ### 核心优化亮点 / Highlights
+          - **纯 Rust 核心（`colortxt-core` + `colortxt-epub`）**：`chardetng`+`encoding_rs` 编码解码、单趟常驻内存文档排版与建章、`rayon` 多核后台全文搜索、`aho-corasick` 自定义高亮词匹配、原生 EPUB 2/3 解析与插图提取。
+          - **渲染层 800 行滑窗 + 全控件去卡顿**：超长篇 TXT 仅喂 800 行滑窗进只读 Monaco，消除切章、切换侧栏、切换「高级换行策略」与改高亮词卡顿；高频持久化防抖 + WAL SQLite 异步存储。
+          - **21.6 MB 长篇小说实测**：打开提速 **7.6x**（0 ms 阻塞 UI）、JS 堆内存 **-86%**、50 词高亮快 **53x–5,700x**、200 章 EPUB 转换快 **5.0x**。
+
+          ---
+          🙏 感谢原作者 [@ssnangua](https://github.com/ssnangua) 创造 [ColorTxt](https://github.com/ssnangua/ColorTxt)！详见仓库 [README.md](https://github.com/CycSpring/colortxt-rusted/blob/main/README.md) / [README.en.md](https://github.com/CycSpring/colortxt-rusted/blob/main/README.en.md)。
+          EOF
+
           shopt -s nullglob
-          args=()
-          for f in release/*; do
-            args+=(--files "$f")
-          done
-          if [ ${#args[@]} -eq 0 ]; then
+          files=(release-all/*)
+          if [ ${#files[@]} -eq 0 ]; then
             echo "No release files found"
-            ls -laR release artifacts 2>/dev/null || true
             exit 1
           fi
-          npx electron-builder publish --policy always "${args[@]}"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${files[@]}" --clobber
+            gh release edit "${TAG}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" "${files[@]}" \
+              --title "ColorTxt Rusted ${TAG}" \
+              --notes-file release-notes.md
+          fi

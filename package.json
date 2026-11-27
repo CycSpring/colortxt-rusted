@@ -6,7 +6,7 @@
   "type": "module",
   "main": "dist/main/index.js",
   "author": "kainanhong@gmail.com",
-  "homepage": "https://github.com/ssnangua/ColorTxt",
+  "homepage": "https://github.com/CycSpring/colortxt-rusted",
   "scripts": {
     "dev": "electron-vite dev",
     "dev:find": "electron-vite dev -- --find-book",
@@ -211,8 +211,8 @@
       ],
       "publish": {
         "provider": "github",
-        "owner": "ssnangua",
-        "repo": "ColorTxt",
+        "owner": "CycSpring",
+        "repo": "colortxt-rusted",
         "channel": "latest-${arch}"
       },
       "target": [
@@ -284,8 +284,8 @@
       ],
       "publish": {
         "provider": "github",
-        "owner": "ssnangua",
-        "repo": "ColorTxt",
+        "owner": "CycSpring",
+        "repo": "colortxt-rusted",
         "channel": "latest-${arch}"
       },
       "target": [
@@ -294,8 +294,8 @@
     },
     "publish": {
       "provider": "github",
-      "owner": "ssnangua",
-      "repo": "ColorTxt"
+      "owner": "CycSpring",
+      "repo": "colortxt-rusted"
     }
   }
 }
