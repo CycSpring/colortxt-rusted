@@ -1,0 +1,24 @@
+.DS_Store
+node_modules
+dist
+dist-tauri
+release
+.token.txt
+
+# Rust & Tauri build artifacts (keep Cargo.lock and source code)
+rust/target/
+rust/target-tauri/
+rust/colortxt-epub/target/
+src-tauri/target/
+rust/colortxt-native/*.node
+*.pdb
+
+# 本地排查/估算用的临时目录（非 electron-builder 产物）
+.asar-*/
+.tmp-bundle-est/
+.tmp-electron-*/
+tmp-*.json
+tmp-*.mjs
+tmp-*.wav
+tmp-*.spx
+tmp-*.png

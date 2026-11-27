@@ -1,0 +1,18 @@
+[package]
+name = "colortxt-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Node-API (napi-rs) native addon exposing colortxt-core to Electron / Node"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+colortxt-core = { path = "../colortxt-core" }
+colortxt-epub = { path = "../colortxt-epub" }
+napi = { version = "2", default-features = false, features = ["napi8"] }
+napi-derive = "2"
+
+[build-dependencies]
+napi-build = "2"

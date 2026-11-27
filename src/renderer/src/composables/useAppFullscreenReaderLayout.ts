@@ -1,0 +1,158 @@
+import { computed, type Ref } from "vue";
+import type ReaderMain from "../components/ReaderMain.vue";
+import {
+  FULLSCREEN_RIGHT_SCROLLBAR_GUTTER_PX,
+  maxFullscreenReaderWidthPercent,
+  minFullscreenReaderWidthPercent,
+} from "../constants/appUi";
+import { nodeIsUnderFullscreenSidebarFloat } from "../utils/fullscreenSidebarFloat";
+
+type ReaderRef = Ref<InstanceType<typeof ReaderMain> | null>;
+
+/**
+ * 全屏时正文区域宽度样式，以及 layout 上滚轮/点击转发给阅读器（侧栏内除外）。
+ * 点击模式：左右空白按下开始手势（松开翻页、拖动滚动），与正文区共用 ReaderMain 手势。
+ * Mac 触屏/触控板合成 wheel 时 `target` 可能不在侧栏子树内，故结合 `composedPath`、
+ * `elementFromPoint` 与沿 ShadowRoot 向上的遍历，避免误劫持侧栏滚动。
+ */
+export function useAppFullscreenReaderLayout(deps: {
+  isFullscreenView: Ref<boolean>;
+  readerRef: ReaderRef;
+  fullscreenSidebarOverlayRef: Ref<HTMLElement | null>;
+  fullscreenReaderWidthPercent: Ref<number>;
+  readerPaneWrapRef: Ref<HTMLElement | null>;
+}) {
+  const readerPaneWrapRef = deps.readerPaneWrapRef;
+
+  const fullscreenReaderPaneStyle = computed(() => {
+    if (!deps.isFullscreenView.value) return undefined;
+    const width = Math.max(
+      minFullscreenReaderWidthPercent,
+      Math.min(
+        maxFullscreenReaderWidthPercent,
+        deps.fullscreenReaderWidthPercent.value,
+      ),
+    );
+    return {
+      width: `${width}%`,
+      maxWidth: `${width}%`,
+      marginLeft: "auto",
+      marginRight: "auto",
+      flex: "0 0 auto",
+    } as const;
+  });
+
+  /**
+   * 判断节点是否在侧栏容器内；会沿 DOM / ShadowRoot.host 向上查找，避免 Shadow DOM 内子节点
+   * `sidebar.contains(node)` 为 false 时仍误判。
+   */
+  function nodeIsUnderSidebar(sidebar: HTMLElement, node: Node | null) {
+    let cur: Node | null = node;
+    while (cur) {
+      if (cur === sidebar) return true;
+      if (cur instanceof Element && sidebar.contains(cur)) return true;
+      const root = cur.getRootNode();
+      if (root instanceof ShadowRoot) {
+        cur = root.host;
+      } else {
+        cur = cur.parentNode;
+      }
+    }
+    return false;
+  }
+
+  /** 触屏 / 触控板合成事件时 `target` 可能不准，需结合事件路径与坐标判断。 */
+  function eventInvolvesFullscreenSidebar(ev: Event) {
+    const sidebar = deps.fullscreenSidebarOverlayRef.value;
+    if (!sidebar) return false;
+
+    if (typeof ev.composedPath === "function") {
+      for (const node of ev.composedPath()) {
+        if (node instanceof Node && nodeIsUnderSidebar(sidebar, node))
+          return true;
+        if (node instanceof Node && nodeIsUnderFullscreenSidebarFloat(node))
+          return true;
+      }
+    }
+
+    const t = ev.target;
+    if (t instanceof Node && nodeIsUnderSidebar(sidebar, t)) return true;
+    if (t instanceof Node && nodeIsUnderFullscreenSidebarFloat(t)) return true;
+
+    if (ev instanceof WheelEvent || ev instanceof MouseEvent) {
+      const { clientX, clientY } = ev;
+      if (Number.isFinite(clientX) && Number.isFinite(clientY)) {
+        const top = document.elementFromPoint(clientX, clientY);
+        if (top && nodeIsUnderSidebar(sidebar, top)) return true;
+        if (top && nodeIsUnderFullscreenSidebarFloat(top)) return true;
+      }
+    }
+
+    return false;
+  }
+
+  function isFullscreenBlankSide(ev: MouseEvent | WheelEvent) {
+    const readerPaneEl = readerPaneWrapRef.value;
+    if (!readerPaneEl) return false;
+    const rect = readerPaneEl.getBoundingClientRect();
+    return ev.clientX < rect.left || ev.clientX > rect.right;
+  }
+
+  /** 全屏竖条钉在视口右缘，坐标落在正文矩形外，不能当成左右空白翻页 */
+  function isFullscreenRightScrollbarChrome(ev: MouseEvent) {
+    if (ev.clientX >= window.innerWidth - FULLSCREEN_RIGHT_SCROLLBAR_GUTTER_PX) {
+      return true;
+    }
+    const t = ev.target;
+    return (
+      t instanceof Element &&
+      Boolean(
+        t.closest(
+          ".scrollbar, .slider, .minimap, .decorationsOverviewRuler",
+        ),
+      )
+    );
+  }
+
+  function onLayoutMouseDown(ev: MouseEvent) {
+    if (!deps.isFullscreenView.value) return;
+    if (eventInvolvesFullscreenSidebar(ev)) return;
+    if (!isFullscreenBlankSide(ev)) return;
+    ev.preventDefault();
+    if (
+      (ev.button === 0 || ev.button === 2) &&
+      !isFullscreenRightScrollbarChrome(ev) &&
+      deps.readerRef.value?.beginClickModePointerGesture?.(ev)
+    ) {
+      return;
+    }
+    deps.readerRef.value?.focusEditor?.();
+  }
+
+  function onLayoutContextMenu(ev: MouseEvent) {
+    if (!deps.isFullscreenView.value) return;
+    if (eventInvolvesFullscreenSidebar(ev)) return;
+    if (!isFullscreenBlankSide(ev)) return;
+    if (isFullscreenRightScrollbarChrome(ev)) return;
+    if (deps.readerRef.value?.shouldSuppressClickModeContextMenu?.()) {
+      ev.preventDefault();
+    }
+  }
+
+  function onLayoutWheel(ev: WheelEvent) {
+    if (!deps.isFullscreenView.value) return;
+    if (eventInvolvesFullscreenSidebar(ev)) return;
+    if (!isFullscreenBlankSide(ev)) return;
+    if (deps.readerRef.value?.tryHandleReadingRulerWheel?.(ev)) return;
+    // 必须先委托：Monaco 的 scrollable 在 `_onMouseWheel` 开头若发现 `defaultPrevented` 会直接 return。
+    deps.readerRef.value?.delegateEditorWheelFromBrowserEvent?.(ev);
+    ev.preventDefault();
+  }
+
+  return {
+    fullscreenReaderPaneStyle,
+    onLayoutMouseDown,
+    onLayoutContextMenu,
+    onLayoutWheel,
+  };
+}

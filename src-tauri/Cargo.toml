@@ -1,0 +1,42 @@
+[package]
+name = "colortxt-tauri"
+version = "3.8.14"
+description = "ColorTxt (彩读) Tauri 2 Fast Reader MVP"
+authors = ["ColorTxt"]
+edition = "2021"
+
+[lib]
+name = "colortxt_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "colortxt-tauri"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+colortxt-core = { path = "../rust/colortxt-core" }
+colortxt-epub = { path = "../rust/colortxt-epub" }
+encoding_rs = "0.8"
+fontdb = "0.22"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

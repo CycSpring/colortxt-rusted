@@ -1,0 +1,319 @@
+.app {
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  user-select: none;
+  position: relative;
+}
+
+.app.fullscreen,
+.app.chromeHidden {
+  display: flex;
+}
+
+/* 全屏 / 极简：鼠标静止一段时间后隐藏系统光标（子元素如 Monaco 可能自带 cursor，需通配覆盖） */
+.app.chromeHidden.fullscreen--cursorHidden,
+.app.chromeHidden.fullscreen--cursorHidden * {
+  cursor: none !important;
+}
+
+.fullscreenTip {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  pointer-events: none;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #fff;
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-size: 14px;
+  opacity: 1;
+  transition: opacity 250ms ease;
+}
+
+.fullscreenTip.fading {
+  opacity: 0;
+}
+
+.fullscreenTip.readerHudTip {
+  top: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 14px;
+}
+
+.appHeaderWrap {
+  flex: 0 0 auto;
+}
+
+.app.chromeHidden .appHeaderWrap {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3500;
+  background: var(--bg);
+  box-shadow: 0 6px 28px rgba(0, 0, 0, 0.45);
+}
+
+.appFooterWrap {
+  flex: 0 0 auto;
+}
+
+.app.chromeHidden .appFooterWrap {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: var(--bg);
+  z-index: 3400;
+  box-shadow: 0 -6px 28px rgba(0, 0, 0, 0.45);
+}
+
+.sidebarPaneWrap {
+  flex: 0 0 auto;
+  height: 100%;
+  min-width: 0;
+  position: relative;
+  z-index: 1;
+}
+
+.sidebarPaneWrap--fullscreen {
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: visible; /* 右缘拖条略伸出，且子节点 absolute 不被裁切 */
+  box-shadow: 6px 0 28px rgba(0, 0, 0, 0.45);
+}
+
+.layout {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  display: flex;
+  /* overflow: hidden; */
+}
+
+.app.fullscreen .layout.readerSurfaceBg,
+.app.chromeHidden .layout.readerSurfaceBg {
+  background-color: var(--reader-bg);
+}
+
+/*
+ * 全屏：小地图、概览尺、纵向滚动条固定到视口右侧（正文区居中时仍贴屏幕右缘）。
+ * 小地图紧贴滚动条左侧（默认滚动条宽 14px，与 Monaco verticalScrollbarSize 默认一致）。
+ */
+.app.fullscreen {
+  --txtr-fullscreen-scrollbar-size: 14px;
+}
+
+/* readerPane 与 content--readerEditMinimap 同在 ReaderMain 根 <main>，须用复合选择器 */
+.app.fullscreen :deep(.readerPane.content--readerEditMinimap .monaco-editor .minimap) {
+  position: fixed !important;
+  /* Monaco 用 inline left（minimapLeft）定位；fixed 后须清掉，否则会落在居中正文中间 */
+  left: auto !important;
+  right: var(--txtr-fullscreen-scrollbar-size) !important;
+  z-index: 9;
+}
+
+.app.fullscreen :deep(.readerPane .monaco-editor .decorationsOverviewRuler),
+.app.fullscreen :deep(.readerPane .monaco-editor .scrollbar.vertical) {
+  position: fixed !important;
+  left: auto !important;
+  right: 0 !important;
+}
+
+.readerPaneWrap {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.readerPane {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.readerPaneWrap > .voiceReadToolbarLayer {
+  z-index: 100;
+}
+
+.readerDropOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.readerDropOverlayText {
+  margin: 0;
+  max-width: min(92vw, 720px);
+  padding: 6px 10px;
+  border-radius: 4px;
+  background-color: var(--bg);
+  color: var(--fg);
+  font-size: 12px;
+  text-align: center;
+}
+
+.readerDropOverlay-enter-active,
+.readerDropOverlay-leave-active {
+  transition: opacity 0.15s ease;
+}
+
+.readerDropOverlay-enter-from,
+.readerDropOverlay-leave-to {
+  opacity: 0;
+}
+
+.readerIdleHint {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  padding: 24px;
+  font-size: 12px;
+  color: var(--fg);
+  text-align: center;
+  /* 蒙住整块阅读区：用当前阅读器底色半透明盖住背景图，字用界面前景色 */
+  background: color-mix(in srgb, var(--reader-bg) 78%, transparent);
+}
+
+.readerIdleHint p {
+  margin: 6px 0 0;
+  opacity: 0.7;
+}
+
+.readerBusyHintLine {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15em;
+}
+
+/* 与 Monaco Diff 中间 sash 一致：4px 命中区、ew-resize、悬停延迟出蓝条、渐隐 */
+.resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1000;
+  width: var(--app-sash-size, 4px);
+  margin-left: 0;
+  cursor: ew-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.resizer::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: var(--app-sash-hover-size, 4px);
+  left: calc(50% - (var(--app-sash-hover-size, 4px) / 2));
+  background: transparent;
+  transition: background-color var(--app-sash-fade-duration, 0.1s) ease-out;
+  transition-delay: 0s;
+}
+
+.resizer:hover::before {
+  background: var(--app-sash-hover-border, var(--accent));
+  transition-delay: var(--app-sash-hover-delay, 300ms);
+}
+
+.resizer.resizer--active::before {
+  background: var(--app-sash-hover-border, var(--accent));
+  transition-delay: 0s;
+}
+
+/* 全屏侧栏拖条在容器内，与指针同处于侧栏子树，移入拖条不会触发 mouseleave */
+.resizer.resizer--fullscreenSidebar {
+  position: absolute;
+  left: auto;
+  right: calc(var(--app-sash-size, 4px) / -2);
+  top: 0;
+  bottom: 0;
+  z-index: 10;
+}
+
+.chromeFloatHeader-enter-active,
+.chromeFloatHeader-leave-active {
+  transition:
+    opacity 140ms ease-out,
+    transform 140ms ease-out;
+}
+
+.chromeFloatHeader-enter-from,
+.chromeFloatHeader-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+.chromeFloatHeader-leave-active {
+  pointer-events: none;
+}
+
+.chromeFloatFooter-enter-active,
+.chromeFloatFooter-leave-active {
+  transition:
+    opacity 140ms ease-out,
+    transform 140ms ease-out;
+}
+
+.chromeFloatFooter-enter-from,
+.chromeFloatFooter-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.chromeFloatFooter-leave-active {
+  pointer-events: none;
+}
+
+.chromeFloatSidebar-enter-active,
+.chromeFloatSidebar-leave-active {
+  transition:
+    opacity 180ms ease-out,
+    transform 180ms ease-out;
+}
+
+.chromeFloatSidebar-enter-from,
+.chromeFloatSidebar-leave-to {
+  opacity: 0;
+  transform: translateX(-12px);
+}
+
+.chromeFloatSidebar-leave-active {
+  pointer-events: none;
+}
