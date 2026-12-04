@@ -2,11 +2,13 @@ import { app, dialog, ipcMain, type FileFilter } from "electron";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  AI_EMBEDDING_RETRY_STATUS_IPC,
   normalizeEmbeddingEndpoint,
   type AIAgentStartPayload,
   type AIChunkRecord,
   type AIChatStreamPayload,
   type AIConfig,
+  type AIEmbeddingEndpoint,
   type AIWordcloudToolResult,
   type BookStyleInferResult,
   type PortraitExtractResult,
@@ -150,6 +152,43 @@ function draftOpenAiCompatBaseUrl(draft: Record<string, unknown>): string | null
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === "object";
+}
+
+function buildRemoteEmbeddingEndpointFromDraft(
+  draft: Record<string, unknown>,
+  baseUrl: string,
+  apiKey: string,
+  remoteModel: string,
+  dimension: number,
+): AIEmbeddingEndpoint {
+  const fromConfig = isRecord(draft.config)
+    ? mergeAiConfigWithDefaults(draft.config).embedding
+    : null;
+  const raw: Record<string, unknown> = {
+    ...(fromConfig ?? {}),
+    provider: "remote",
+    baseUrl,
+    apiKey,
+    remoteModel: remoteModel.trim(),
+    builtinModel: "",
+    dimension,
+    hfRemoteHost: "",
+    builtinModelCacheDir: "",
+  };
+  for (const key of [
+    "remoteEmbedBatchSize",
+    "remoteEmbedMaxQpm",
+    "remoteEmbedDelayMs",
+    "remoteEmbedMaxRetries",
+    "remoteEmbedTimeoutMs",
+    "remoteEmbedEncodingFormat",
+    "remoteEmbedSendDimensions",
+  ] as const) {
+    if (draft[key] !== undefined) {
+      raw[key] = draft[key];
+    }
+  }
+  return normalizeEmbeddingEndpoint(raw);
 }
 
 async function txt2imgListA1111SamplersAtBase(
@@ -528,7 +567,7 @@ export function registerAiIpcHandlers(): void {
 
   ipcMain.handle(
     "ai:embedding:embed",
-    async (_evt, texts: unknown, requestIdRaw: unknown) => {
+    async (evt, texts: unknown, requestIdRaw: unknown) => {
       const c = await cfg();
       if (!c.embeddingEnabled) {
         throw new Error("向量模型未启用");
@@ -544,7 +583,14 @@ export function registerAiIpcHandlers(): void {
         reqId !== undefined
           ? takeEmbedAbortController(reqId).signal
           : undefined;
-      return embedTexts(c.embedding, arr, signal, c);
+      return embedTexts(c.embedding, arr, signal, c, {
+        requestId: reqId ?? null,
+        onRetryStatus: (status) => {
+          if (!evt.sender.isDestroyed()) {
+            evt.sender.send(AI_EMBEDDING_RETRY_STATUS_IPC, status);
+          }
+        },
+      });
     },
   );
 
@@ -1170,22 +1216,13 @@ function formatChatConnectionTestError(status: number, raw: string): string {
         return { ok: false, error: "缺少参数" };
       }
       try {
-        const remoteEndpoint = normalizeEmbeddingEndpoint({
-          provider: "remote",
+        const remoteEndpoint = buildRemoteEmbeddingEndpointFromDraft(
+          draft,
           baseUrl,
           apiKey,
-          remoteModel: remoteModel.trim(),
-          builtinModel: "",
+          remoteModel,
           dimension,
-          hfRemoteHost: "",
-          builtinModelCacheDir: "",
-          ...(isRecord(draft.config)
-            ? {
-                remoteEmbedBatchSize: mergeAiConfigWithDefaults(draft.config)
-                  .embedding.remoteEmbedBatchSize,
-              }
-            : {}),
-        });
+        );
         await embedTexts(remoteEndpoint, ["ping"]);
         return { ok: true };
       } catch (e) {
@@ -1232,13 +1269,18 @@ function formatChatConnectionTestError(status: number, raw: string): string {
         return { ok: false, error: "需要接口地址" };
       }
       try {
-        const dimension = await probeEmbeddingDimension({
-          provider: "remote",
+        const draftDimension =
+          typeof draft.dimension === "number" && Number.isFinite(draft.dimension)
+            ? draft.dimension
+            : 0;
+        const remoteEndpoint = buildRemoteEmbeddingEndpointFromDraft(
+          draft,
           baseUrl,
           apiKey,
-          remoteModel: remoteModel.trim(),
-          builtinModel: "",
-        });
+          remoteModel,
+          draftDimension,
+        );
+        const dimension = await probeEmbeddingDimension(remoteEndpoint);
         return { ok: true, dimension };
       } catch (e) {
         return {

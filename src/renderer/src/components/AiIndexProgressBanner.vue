@@ -9,6 +9,7 @@ defineProps<{
   phase: AiIndexProgressPhase;
   embedCurrent?: number;
   embedTotal?: number;
+  statusNote?: string;
   errorText?: string;
 }>();
 </script>
@@ -21,7 +22,7 @@ defineProps<{
   >
     索引失败：{{ errorText }}
   </p>
-  <p
+  <div
     v-else
     class="aiIndexProgressBanner"
     role="status"
@@ -29,10 +30,13 @@ defineProps<{
   >
     <template v-if="phase === 'chunking'">正在分块…</template>
     <template v-else-if="phase === 'embedding'">
-      正在向量化 {{ embedCurrent }} / {{ embedTotal }} …
+      <div>正在向量化 {{ embedCurrent }} / {{ embedTotal }} …</div>
+      <div v-if="statusNote?.trim()" class="aiIndexProgressBanner__note">
+        {{ statusNote }}
+      </div>
     </template>
     <template v-else>正在写入索引…</template>
-  </p>
+  </div>
 </template>
 
 <style scoped>
@@ -45,6 +49,12 @@ defineProps<{
   white-space: pre-wrap;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--fg);
+}
+
+.aiIndexProgressBanner__note {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
 }
 
 .aiIndexProgressBanner--error {

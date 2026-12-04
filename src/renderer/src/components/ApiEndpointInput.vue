@@ -49,6 +49,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   "update:modelValue": [value: string];
+  select: [value: string];
 }>();
 
 const focused = ref(false);
@@ -177,6 +178,7 @@ function pick(url: string) {
     );
   } else {
     emit("update:modelValue", url);
+    emit("select", picked);
   }
   focused.value = false;
 }

@@ -33,16 +33,19 @@ import {
   type StealthPagePayload,
 } from "@shared/stealthReaderIpc";
 import { STEALTH_SETTINGS_IPC } from "@shared/stealthSettingsIpc";
-import type {
-  AIAgentRendererEvent,
-  AIAgentStartPayload,
-  AIChunkRecord,
-  AIChatStreamPayload,
-  AIConfig,
-  AIIndexSearchHit,
-  BookStyleInferResult,
-  CharacterGoldenQuotesResult,
-  PortraitExtractResult,
+import {
+  AI_EMBEDDING_RETRY_STATUS_IPC,
+  type AIAgentRendererEvent,
+  type AIAgentStartPayload,
+  type AIChunkRecord,
+  type AIChatStreamPayload,
+  type AIConfig,
+  type AIEmbeddingRetryStatusEvent,
+  type AIIndexSearchHit,
+  type BookStyleInferResult,
+  type CharacterGoldenQuotesResult,
+  type PortraitExtractResult,
+  type RemoteEmbeddingEncodingFormat,
 } from "@shared/aiTypes";
 import type {
   AISmartFormatCleanupResult,
@@ -1037,6 +1040,14 @@ const api = {
       /** @deprecated 旧版单一 model 字段 */
       model?: string;
       provider?: "remote" | "builtin";
+      dimension?: number;
+      remoteEmbedBatchSize?: number;
+      remoteEmbedMaxQpm?: number;
+      remoteEmbedDelayMs?: number;
+      remoteEmbedMaxRetries?: number;
+      remoteEmbedTimeoutMs?: number;
+      remoteEmbedEncodingFormat?: RemoteEmbeddingEncodingFormat;
+      remoteEmbedSendDimensions?: boolean;
     }) =>
       ipcRenderer.invoke("ai:embedding:probeDimension", draft) as Promise<
         { ok: true; dimension: number } | { ok: false; error: string }
@@ -1096,6 +1107,14 @@ const api = {
       ) => cb(payload);
       ipcRenderer.on("ai:embedding:loadProgress", fn);
       return () => ipcRenderer.off("ai:embedding:loadProgress", fn);
+    },
+    onEmbeddingRetryStatus: (
+      cb: (payload: AIEmbeddingRetryStatusEvent) => void,
+    ) => {
+      const fn = (_: unknown, payload: AIEmbeddingRetryStatusEvent) =>
+        cb(payload);
+      ipcRenderer.on(AI_EMBEDDING_RETRY_STATUS_IPC, fn);
+      return () => ipcRenderer.off(AI_EMBEDDING_RETRY_STATUS_IPC, fn);
     },
     threadList: (bookHash: string) =>
       ipcRenderer.invoke("ai:thread:list", bookHash) as Promise<

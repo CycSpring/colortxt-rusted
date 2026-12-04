@@ -101,6 +101,7 @@ export type UiIndexBannerMsg =
       phase: "chunking" | "embedding" | "indexing";
       embedCurrent: number;
       embedTotal: number;
+      statusNote?: string;
     }
   | {
       id: "__indexBanner";

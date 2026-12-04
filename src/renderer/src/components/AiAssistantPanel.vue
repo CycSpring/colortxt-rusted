@@ -24,6 +24,7 @@ import { sortChatModelsForBaseUrl } from "@shared/chatModelPresets";
 import type { AiCustomSkill, AiSkillUserOverride } from "@shared/aiSkills";
 import { collectEnabledAgentSkills } from "@shared/aiSkills";
 import {
+  cleanEmbeddingErrorMessage,
   isAiVectorIndexAbortError,
   runAiBookVectorIndexBuild,
 } from "../ai/buildBookVectorIndex";
@@ -263,6 +264,7 @@ const indexPhase = ref<
 >("idle");
 const indexEmbedCurrent = ref(0);
 const indexEmbedTotal = ref(0);
+const indexStatusNote = ref("");
 const indexError = ref("");
 
 /** 分块/向量化/写入索引进行中；`idle` 与 `error` 时可再次发起重建 */
@@ -297,6 +299,7 @@ const messagesForChatView = computed((): UiMsg[] => {
       phase: ph,
       embedCurrent: indexEmbedCurrent.value,
       embedTotal: indexEmbedTotal.value,
+      statusNote: indexStatusNote.value,
     },
   ];
 });
@@ -348,6 +351,7 @@ watch(threadId, () => {
   threadTitleEditing.value = false;
   /** 索引条/错误与会话无关，切换对话时清掉，避免上一会话的失败提示一直挂着 */
   indexPhase.value = "idle";
+  indexStatusNote.value = "";
   indexError.value = "";
   indexEmbedCurrent.value = 0;
   indexEmbedTotal.value = 0;
@@ -1164,8 +1168,9 @@ async function requestRebuildVectorIndex(): Promise<void> {
     }
   } catch (e) {
     if (isAiVectorIndexAbortError(e) || ac.signal.aborted) return;
+    indexStatusNote.value = "";
     indexPhase.value = "error";
-    indexError.value = e instanceof Error ? e.message : String(e);
+    indexError.value = cleanEmbeddingErrorMessage(e);
   }
 }
 
@@ -1233,6 +1238,7 @@ async function requestClearVectorIndexCache(): Promise<void> {
     return;
   }
   indexPhase.value = "idle";
+  indexStatusNote.value = "";
   indexError.value = "";
   indexEmbedCurrent.value = 0;
   indexEmbedTotal.value = 0;
@@ -1316,6 +1322,7 @@ async function reloadUiAfterChatHistoryCleared(): Promise<void> {
   threads.value = [];
   historyOpen.value = false;
   indexPhase.value = "idle";
+  indexStatusNote.value = "";
   indexError.value = "";
   indexEmbedCurrent.value = 0;
   indexEmbedTotal.value = 0;
@@ -1339,6 +1346,9 @@ async function buildIndex(
     onEmbedProgress: (cur: number, tot: number) => {
       indexEmbedTotal.value = tot;
       indexEmbedCurrent.value = cur;
+    },
+    onRetryStatus: (note: string) => {
+      indexStatusNote.value = note;
     },
     clearError: () => {
       indexError.value = "";

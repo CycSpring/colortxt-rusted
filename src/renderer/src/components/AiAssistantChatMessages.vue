@@ -87,6 +87,7 @@ function onAiFoldContentPointerDown(ev: PointerEvent) {
             :phase="m.phase"
             :embed-current="m.phase === 'embedding' ? m.embedCurrent : 0"
             :embed-total="m.phase === 'embedding' ? m.embedTotal : 0"
+            :status-note="m.phase === 'embedding' ? m.statusNote : ''"
             :error-text="m.phase === 'error' ? m.errorText : ''"
           />
         </div>

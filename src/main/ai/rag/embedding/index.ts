@@ -1,9 +1,13 @@
-import { openAiCompatEmbeddingsUrl } from "@shared/apiEndpointPresets";
+import {
+  applyOpenAiCompatAuthHeaders,
+  openAiCompatEmbeddingsUrl,
+} from "@shared/apiEndpointPresets";
 import {
   BUILTIN_EMBEDDING_BATCH_SIZE,
   resolveEmbeddingBatchSize,
-  type AIEmbeddingEndpoint,
   type AIConfig,
+  type AIEmbeddingEndpoint,
+  type AIEmbeddingRetryStatusEvent,
 } from "@shared/aiTypes";
 import {
   getBuiltinEmbeddingModel,
@@ -15,6 +19,20 @@ import {
   isBuiltinModelLoaded,
   loadBuiltinEmbeddingModel,
 } from "./localBackend";
+import {
+  createAbortError,
+  decodeBase64Float32Vector,
+  formatEmbeddingHttpError,
+  postRemoteEmbeddingWithRetry,
+  resetSharedEmbeddingRateLimiterForTests,
+  vectorsNearlyEqual,
+} from "./remoteClient";
+
+export {
+  decodeBase64Float32Vector,
+  formatEmbeddingHttpError,
+  resetSharedEmbeddingRateLimiterForTests,
+};
 
 async function ensureBuiltinModelReady(cfg: AIConfig): Promise<void> {
   const modelId = cfg.embedding.builtinModel.trim();
@@ -26,118 +44,58 @@ async function ensureBuiltinModelReady(cfg: AIConfig): Promise<void> {
   await loadBuiltinEmbeddingModel(cfg, modelId);
 }
 
-/** 仅依赖 URL / Key / 模型，不包含 dimension（用于探测向量长度） */
+/** 仅依赖 URL / Key / 模型（可选附带可调参数与维度，用于探测向量长度） */
 export type EmbeddingEndpointCore = Pick<
   AIEmbeddingEndpoint,
   "provider" | "baseUrl" | "apiKey" | "remoteModel" | "builtinModel"
->;
+> &
+  Partial<
+    Pick<
+      AIEmbeddingEndpoint,
+      | "dimension"
+      | "remoteEmbedBatchSize"
+      | "remoteEmbedMaxQpm"
+      | "remoteEmbedDelayMs"
+      | "remoteEmbedMaxRetries"
+      | "remoteEmbedTimeoutMs"
+      | "remoteEmbedEncodingFormat"
+      | "remoteEmbedSendDimensions"
+    >
+  >;
 
-function parseEmbeddingVectors(json: {
-  data?: Array<{ embedding?: number[] }>;
-}): number[][] {
-  const out: number[][] = [];
-  if (Array.isArray(json.data)) {
-    for (const row of json.data) {
-      if (Array.isArray(row.embedding)) out.push(row.embedding);
-    }
-  }
-  return out;
+export interface EmbedTextsOptions {
+  requestId?: number | null;
+  onRetryStatus?: (event: AIEmbeddingRetryStatusEvent) => void;
 }
 
-function normalizeEmbeddingModelId(id: string): string {
-  return id.trim().toLowerCase();
-}
-
-/** 响应 model 与请求 model 是否指向同一模型（兼容 provider/ 前缀差异） */
-function embeddingModelIdsMatch(requested: string, returned: string): boolean {
-  const a = normalizeEmbeddingModelId(requested);
-  const b = normalizeEmbeddingModelId(returned);
-  if (!a || !b) return true;
-  if (a === b) return true;
-  const aTail = a.split("/").pop() ?? a;
-  const bTail = b.split("/").pop() ?? b;
-  return aTail === bTail;
-}
-
-function vectorsNearlyEqual(a: number[], b: number[]): boolean {
-  if (a.length !== b.length || a.length === 0) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (Math.abs(a[i]! - b[i]!) > 1e-5) return false;
-  }
-  return true;
-}
-
-function assertEmbeddingResponseModel(
-  requestedModel: string,
-  responseModel: string | undefined,
-): void {
-  const req = requestedModel.trim();
-  const ret = responseModel?.trim() ?? "";
-  if (!req || !ret) return;
-  if (!embeddingModelIdsMatch(req, ret)) {
-    throw new Error(
-      `接口返回模型「${ret}」与请求的「${req}」不一致，可能不是嵌入模型或已被服务端替换`,
-    );
-  }
+export interface ProbeEmbeddingDimensionOptions {
+  signal?: AbortSignal;
+  onRetryStatus?: (event: AIEmbeddingRetryStatusEvent) => void;
 }
 
 async function postEmbeddingOnce(
   endpoint: EmbeddingEndpointCore,
   batch: string[],
   signal?: AbortSignal,
+  options?: {
+    requestId?: number | null;
+    onRetryStatus?: (event: AIEmbeddingRetryStatusEvent) => void;
+    allowSendDimensions?: boolean;
+  },
 ): Promise<number[][]> {
-  if (batch.length === 0) return [];
-
-  const url = openAiCompatEmbeddingsUrl(endpoint.baseUrl);
-  if (!url) throw new Error("缺少接口地址");
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (endpoint.apiKey.trim()) {
-    headers.Authorization = `Bearer ${endpoint.apiKey.trim()}`;
-  }
-
-  const body = {
-    model: endpoint.remoteModel,
-    input: batch.length === 1 ? batch[0] : batch,
-    encoding_format: "float",
-  };
-
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
+  return postRemoteEmbeddingWithRetry(endpoint, batch, {
     signal,
+    requestId: options?.requestId ?? null,
+    onRetryStatus: options?.onRetryStatus,
+    allowSendDimensions: options?.allowSendDimensions,
+    resolveEmbeddingsUrl: openAiCompatEmbeddingsUrl,
+    applyAuthHeaders: applyOpenAiCompatAuthHeaders,
   });
-
-  if (!res.ok) {
-    const t = await res.text().catch(() => "");
-    throw new Error(`Embedding HTTP ${res.status}: ${t.slice(0, 400)}`);
-  }
-
-  const json = (await res.json()) as {
-    data?: Array<{ embedding: number[] }>;
-    model?: string;
-    error?: { message?: string };
-  };
-
-  if (json.error?.message) {
-    throw new Error(json.error.message);
-  }
-
-  assertEmbeddingResponseModel(endpoint.remoteModel, json.model);
-
-  const out = parseEmbeddingVectors(json);
-  if (out.length === 0) {
-    throw new Error("Embedding 响应格式无效");
-  }
-
-  return out;
 }
 
 export async function probeEmbeddingDimension(
   endpoint: EmbeddingEndpointCore,
+  options?: ProbeEmbeddingDimensionOptions,
 ): Promise<number> {
   if (endpoint.provider === "builtin") {
     const m = getBuiltinEmbeddingModel(endpoint.builtinModel);
@@ -145,7 +103,10 @@ export async function probeEmbeddingDimension(
     return m.dimension;
   }
   const probeInputs = [".", "__embedding_dim_probe__"];
-  const vecs = await postEmbeddingOnce(endpoint, probeInputs, undefined);
+  const vecs = await postEmbeddingOnce(endpoint, probeInputs, options?.signal, {
+    onRetryStatus: options?.onRetryStatus,
+    allowSendDimensions: endpoint.remoteEmbedSendDimensions === true,
+  });
   if (vecs.length < probeInputs.length) {
     throw new Error(
       `嵌入接口未返回 ${probeInputs.length} 条向量，当前模型可能不支持嵌入`,
@@ -164,6 +125,7 @@ export async function embedTexts(
   texts: string[],
   signal?: AbortSignal,
   cfg?: AIConfig,
+  options?: EmbedTextsOptions,
 ): Promise<number[][]> {
   const batchSize =
     endpoint.provider === "builtin"
@@ -176,30 +138,28 @@ export async function embedTexts(
     await ensureBuiltinModelReady(cfg);
     for (let i = 0; i < texts.length; i += batchSize) {
       if (signal?.aborted) {
-        const e = new Error("Aborted");
-        e.name = "AbortError";
-        throw e;
+        throw createAbortError();
       }
       const batch = texts.slice(i, i + batchSize);
       const part = await embedBuiltinTexts(cfg, batch, signal);
       all.push(...part);
     }
   } else {
-    const core: EmbeddingEndpointCore = {
-      provider: "remote",
-      baseUrl: endpoint.baseUrl,
-      apiKey: endpoint.apiKey,
-      remoteModel: endpoint.remoteModel,
-      builtinModel: "",
-    };
     for (let i = 0; i < texts.length; i += batchSize) {
       if (signal?.aborted) {
-        const e = new Error("Aborted");
-        e.name = "AbortError";
-        throw e;
+        throw createAbortError();
       }
       const batch = texts.slice(i, i + batchSize);
-      const part = await postEmbeddingOnce(core, batch, signal);
+      const part = await postEmbeddingOnce(endpoint, batch, signal, {
+        requestId: options?.requestId ?? null,
+        onRetryStatus: options?.onRetryStatus,
+        allowSendDimensions: true,
+      });
+      if (part.length !== batch.length) {
+        throw new Error(
+          `Embedding 响应条数 (${part.length}) 与请求条数 (${batch.length}) 不符`,
+        );
+      }
       all.push(...part);
     }
   }

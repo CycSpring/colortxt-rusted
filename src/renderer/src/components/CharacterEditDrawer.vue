@@ -472,6 +472,7 @@ const {
   retrieveIndexPhase,
   retrieveIndexEmbedCurrent,
   retrieveIndexEmbedTotal,
+  retrieveIndexStatusNote,
   retrieveIndexError,
   canRetrieve,
   showThinkingSection,
@@ -1051,6 +1052,7 @@ defineExpose({
           :phase="retrieveIndexPhase"
           :embed-current="retrieveIndexEmbedCurrent"
           :embed-total="retrieveIndexEmbedTotal"
+          :status-note="retrieveIndexStatusNote"
           :error-text="retrieveIndexError"
         />
 

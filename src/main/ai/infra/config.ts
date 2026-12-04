@@ -19,6 +19,8 @@ import {
   type AIConfig,
   defaultAIConfig,
   normalizeAiQuickQuestions,
+  normalizeChunkOverlapRatio,
+  normalizeChunkTargetTokens,
   normalizeEmbeddingEndpoint,
   normalizeTxt2ImgConfig,
   normalizeWordcloudMaxWords,
@@ -91,15 +93,16 @@ export function mergeAiConfigWithDefaults(raw: unknown): AIConfig {
   if (typeof o.embeddingEnabled === "boolean") {
     base.embeddingEnabled = o.embeddingEnabled;
   }
-  for (const k of [
-    "chunkTargetTokens",
-    "chunkMinTokens",
-    "chunkOverlapRatio",
-    "ragTopK",
-  ] as const) {
-    if (typeof o[k] === "number" && Number.isFinite(o[k])) {
-      (base as unknown as Record<string, number>)[k] = o[k] as number;
-    }
+  base.chunkTargetTokens = normalizeChunkTargetTokens(o.chunkTargetTokens);
+  base.chunkOverlapRatio = normalizeChunkOverlapRatio(o.chunkOverlapRatio);
+  if (typeof o.chunkMinTokens === "number" && Number.isFinite(o.chunkMinTokens)) {
+    base.chunkMinTokens = Math.min(
+      base.chunkTargetTokens,
+      Math.max(1, Math.trunc(o.chunkMinTokens)),
+    );
+  }
+  if (typeof o.ragTopK === "number" && Number.isFinite(o.ragTopK)) {
+    base.ragTopK = Math.max(1, Math.trunc(o.ragTopK));
   }
   base.quickQuestions = normalizeAiQuickQuestions(o.quickQuestions);
   if (typeof o.showTokenUsage === "boolean") {

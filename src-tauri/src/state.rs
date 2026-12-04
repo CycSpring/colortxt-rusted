@@ -6,7 +6,30 @@ use std::sync::{Arc, Mutex, RwLock};
 use colortxt_core::document::DocumentStore;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use tauri_plugin_global_shortcut::Shortcut;
 use uuid::Uuid;
+
+pub const DEFAULT_TOGGLE_VISIBILITY_ACCELERATOR: &str = "Control+`";
+
+pub struct GlobalShortcutRuntimeState {
+    pub all_windows_hidden: bool,
+    pub minimized_snapshot: HashMap<String, bool>,
+    pub current_accelerator: String,
+    pub registered_shortcut: Option<Shortcut>,
+    pub suspended_for_recording: bool,
+}
+
+impl Default for GlobalShortcutRuntimeState {
+    fn default() -> Self {
+        Self {
+            all_windows_hidden: false,
+            minimized_snapshot: HashMap::new(),
+            current_accelerator: DEFAULT_TOGGLE_VISIBILITY_ACCELERATOR.to_string(),
+            registered_shortcut: None,
+            suspended_for_recording: false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +104,7 @@ pub struct AppState {
     pub cached_fonts: Mutex<Option<Vec<RawSystemFontFace>>>,
     pub pending_open_path: Mutex<Option<String>>,
     pub window_counter: AtomicU64,
+    pub global_shortcut: Mutex<GlobalShortcutRuntimeState>,
 }
 
 impl AppState {
@@ -96,6 +120,7 @@ impl AppState {
             cached_fonts: Mutex::new(None),
             pending_open_path: Mutex::new(pending_open_path),
             window_counter: AtomicU64::new(1),
+            global_shortcut: Mutex::new(GlobalShortcutRuntimeState::default()),
         }
     }
 

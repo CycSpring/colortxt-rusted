@@ -3,12 +3,13 @@
 pub mod doc_commands;
 pub mod fs_commands;
 pub mod meta_store;
+pub mod shortcuts;
 pub mod state;
 pub mod sys_commands;
 
 use std::path::Path;
 
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 use crate::fs_commands::is_supported_book_filename;
 use crate::state::AppState;
@@ -35,6 +36,7 @@ pub fn run() {
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .register_uri_scheme_protocol("colortxt-local", |ctx, req| {
             let state = ctx.app_handle().state::<AppState>();
@@ -47,6 +49,7 @@ pub fn run() {
                 .unwrap_or_else(|_| std::env::temp_dir().join("colortxt-tauri"));
             let meta_db_path = data_dir.join("colortxt-ui-meta.db");
             app.manage(AppState::new(meta_db_path, cli_book_path));
+            shortcuts::register_default_global_shortcut(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -105,9 +108,26 @@ pub fn run() {
             sys_commands::system_list_fonts,
             sys_commands::local_media_register,
             sys_commands::local_media_register_batch,
+            // Global shortcuts
+            shortcuts::global_shortcut_get,
+            shortcuts::global_shortcut_validate,
+            shortcuts::global_shortcut_set,
+            shortcuts::global_shortcut_suspend,
+            shortcuts::global_shortcut_resume,
         ]);
 
-    if let Err(err) = builder.run(tauri::generate_context!()) {
-        eprintln!("Failed to run ColorTxt Tauri 2 application: {err}");
+    match builder.build(tauri::generate_context!()) {
+        Ok(app) => {
+            app.run(|app_handle, event| {
+                if let RunEvent::Exit = event {
+                    shortcuts::unregister_all_global_shortcuts(app_handle);
+                    let state = app_handle.state::<AppState>();
+                    state.close_all_docs();
+                }
+            });
+        }
+        Err(err) => {
+            eprintln!("Failed to build ColorTxt Tauri 2 application: {err}");
+        }
     }
 }

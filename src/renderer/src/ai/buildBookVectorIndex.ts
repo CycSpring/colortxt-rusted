@@ -7,11 +7,25 @@ export function isAiVectorIndexAbortError(e: unknown): boolean {
   return e instanceof Error && e.name === "AbortError";
 }
 
+/** 剥离 Electron `ipcMain.handle` 抛错自动包裹的 `Error invoking remote method '...': Error:` 前缀 */
+export function cleanEmbeddingErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const cleaned = raw
+    .replace(
+      /^(?:Error:\s*)?Error invoking remote method ['"][^'"]+['"]:\s*(?:Error:\s*)?/i,
+      "",
+    )
+    .trim();
+  return cleaned || raw.trim() || "向量化失败";
+}
+
 export type AiBookVectorIndexPhase = "chunking" | "embedding" | "indexing";
 
 export type AiBookVectorIndexHooks = {
   onPhase: (phase: AiBookVectorIndexPhase) => void;
   onEmbedProgress: (current: number, total: number) => void;
+  /** 远程嵌入触发 429/5xx 退避等待时的实时状态文案；空字符串表示已恢复 */
+  onRetryStatus?: (note: string) => void;
   clearError: () => void;
   setError: (message: string) => void;
   setPhaseIdle: () => void;
@@ -47,6 +61,7 @@ export async function runAiBookVectorIndexBuild(params: {
 
   const abortAsConfigured = (): boolean => {
     if (!signal.aborted) return false;
+    hooks.onRetryStatus?.("");
     if (abortMode === "throw") {
       const e = new Error("Aborted");
       e.name = "AbortError";
@@ -59,6 +74,7 @@ export async function runAiBookVectorIndexBuild(params: {
   if (abortAsConfigured()) return false;
 
   hooks.clearError();
+  hooks.onRetryStatus?.("");
   const cfg = await window.colorTxt.ai.configGet();
   const blockMsg = await getBuiltinEmbeddingBlockMessage(cfg);
   if (blockMsg) {
@@ -88,16 +104,36 @@ export async function runAiBookVectorIndexBuild(params: {
   let embedCurrent = 0;
   hooks.onEmbedProgress(embedCurrent, embedTotal);
   const allEmb: number[][] = [];
+
+  const offRetryStatus =
+    typeof window.colorTxt?.ai?.onEmbeddingRetryStatus === "function"
+      ? window.colorTxt.ai.onEmbeddingRetryStatus((ev) => {
+          if (ev.requestId != null && ev.requestId !== embedRequestId) return;
+          if (ev.phase === "waiting") {
+            const fallbackSec = Math.max(1, Math.round(ev.delayMs / 1000));
+            const fallbackMsg =
+              ev.reason === "rate_limit"
+                ? `触发限流 (429)，等待 ${fallbackSec}s 后重试 (${ev.attempt}/${ev.maxRetries})…`
+                : `请求重试中，等待 ${fallbackSec}s (${ev.attempt}/${ev.maxRetries})…`;
+            hooks.onRetryStatus?.(ev.message?.trim() || fallbackMsg);
+          } else {
+            hooks.onRetryStatus?.("");
+          }
+        })
+      : null;
+
   try {
     for (let i = 0; i < texts.length; i += embedBatchSize) {
       if (abortAsConfigured()) return false;
       const batch = texts.slice(i, i + embedBatchSize);
       const emb = await window.colorTxt.ai.embed(batch, embedRequestId);
+      hooks.onRetryStatus?.("");
       allEmb.push(...emb);
       embedCurrent = Math.min(embedTotal, embedCurrent + 1);
       hooks.onEmbedProgress(embedCurrent, embedTotal);
     }
     if (abortAsConfigured()) return false;
+    hooks.onRetryStatus?.("");
     hooks.onPhase("indexing");
     const records = drafts.map((d, j) => ({
       ...d,
@@ -106,12 +142,13 @@ export async function runAiBookVectorIndexBuild(params: {
     const r = await window.colorTxt.ai.indexReplaceChunks(bookHash, records);
     if (!r.ok) {
       hooks.setPhaseError();
-      hooks.setError(r.error ?? "索引写入失败");
+      hooks.setError(cleanEmbeddingErrorMessage(r.error ?? "索引写入失败"));
       return false;
     }
     hooks.setPhaseIdle();
     return true;
   } catch (e) {
+    hooks.onRetryStatus?.("");
     if (signal.aborted || isAiVectorIndexAbortError(e)) {
       hooks.setPhaseIdle();
       hooks.clearError();
@@ -119,7 +156,9 @@ export async function runAiBookVectorIndexBuild(params: {
       return false;
     }
     hooks.setPhaseError();
-    hooks.setError(e instanceof Error ? e.message : String(e));
+    hooks.setError(cleanEmbeddingErrorMessage(e));
     return false;
+  } finally {
+    offRetryStatus?.();
   }
 }

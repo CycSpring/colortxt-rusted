@@ -142,7 +142,7 @@ async function onRecordInputKeydown(ev: KeyboardEvent) {
     if (action.scope === "global") {
       const result = await window.colorTxt.validateGlobalShortcut(nextAccel);
       if (!result.ok) {
-        recordError.value = "该快捷键已被占用";
+        recordError.value = result.message || "该快捷键已被占用";
         return;
       }
     }
@@ -282,7 +282,7 @@ async function close() {
         <span class="shortcutRecordText">{{ pendingRecordedDisplayText }}</span>
         <span class="shortcutRecordCaret" aria-hidden="true" />
       </div>
-      <p v-if="recordError" class="shortcutError">该快捷键已被占用</p>
+      <p v-if="recordError" class="shortcutError">{{ recordError }}</p>
     </div>
   </AppModal>
 </template>

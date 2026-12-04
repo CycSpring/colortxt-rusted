@@ -28,6 +28,12 @@ export const MINIMAX_API_BASE_URL = "https://api.minimaxi.com/v1";
 export const MINIMAX_API_KEY_CONSOLE_URL =
   "https://platform.minimaxi.com/user-center/basic-information/interface-key";
 
+/** 白山智算（EdgeFN）平台显示名（对话、向量嵌入） */
+export const BAISHAN_PLATFORM_LABEL = "白山智算（EdgeFN）";
+
+/** 白山智算（EdgeFN）OpenAI 兼容 API Base URL */
+export const BAISHAN_API_BASE_URL = "https://api.edgefn.net/v1";
+
 /** 小米 MiMo 平台统一品牌名（对话、语音朗读 TTS 等） */
 export const MIMO_PLATFORM_LABEL = "小米 MiMo";
 
@@ -128,6 +134,12 @@ const CHAT_API_PROVIDER_KNOWN_PRESETS: readonly ChatApiProviderPreset[] = [
     id: "siliconflow",
     label: "硅基流动",
     baseUrl: "https://api.siliconflow.cn/v1",
+    deepThinkingAdapted: true,
+  },
+  {
+    id: "baishan",
+    label: BAISHAN_PLATFORM_LABEL,
+    baseUrl: BAISHAN_API_BASE_URL,
     deepThinkingAdapted: true,
   },
   {
@@ -253,16 +265,21 @@ export const OPENAI_COMPAT_API_ENDPOINT_PRESETS =
 /** 远程向量 API 默认 Base URL（与对话默认服务商 LM Studio 一致） */
 export const DEFAULT_EMBEDDING_REMOTE_BASE_URL = "http://127.0.0.1:1234/v1";
 
-/** OpenAI 兼容：`GET {baseUrl}/models` */
+/** OpenAI 兼容：`GET {baseUrl}/models`（若误粘了 `/embeddings` 结尾则先剥离） */
 export function openAiCompatModelsUrl(baseUrl: string): string {
   const b = normalizeChatPresetBaseUrl(baseUrl);
-  return b ? `${b}/models` : "";
+  if (!b) return "";
+  if (/\/models$/i.test(b)) return b;
+  const root = b.replace(/\/embeddings$/i, "");
+  return root ? `${root}/models` : "";
 }
 
-/** OpenAI 兼容：`POST {baseUrl}/embeddings` */
+/** OpenAI 兼容：`POST {baseUrl}/embeddings`（若已以 `/embeddings` 结尾则原样返回，避免重复拼接） */
 export function openAiCompatEmbeddingsUrl(baseUrl: string): string {
   const b = normalizeChatPresetBaseUrl(baseUrl);
-  return b ? `${b}/embeddings` : "";
+  if (!b) return "";
+  if (/\/embeddings$/i.test(b)) return b;
+  return `${b}/embeddings`;
 }
 
 /** 文生图后端类型（与 `AITxt2ImgConfig.backend` 一致） */

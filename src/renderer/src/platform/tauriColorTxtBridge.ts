@@ -1122,12 +1122,23 @@ async function bootstrapTauriBridge(): Promise<void> {
     },
     toggleDevTools: async () => {},
 
-    // --- Global Shortcuts (Electron-only stub; return ok:true to avoid startup alerts) ---
-    getGlobalShortcut: async () => "",
-    validateGlobalShortcut: async () => ({ ok: true }),
-    setGlobalShortcut: async () => ({ ok: true }),
-    suspendGlobalShortcutsForRecording: async () => {},
-    resumeGlobalShortcutsAfterRecording: async () => {},
+    // --- Global Shortcuts (backed by src-tauri/src/shortcuts.rs via tauri-plugin-global-shortcut) ---
+    getGlobalShortcut: async () =>
+      invoke<string>("global_shortcut_get").catch(() => "Control+`"),
+    validateGlobalShortcut: async (accelerator: string) =>
+      invoke<{ ok: boolean; message?: string }>("global_shortcut_validate", {
+        accelerator,
+      }).catch((err) => ({ ok: false, message: toErrorMessage(err) })),
+    setGlobalShortcut: async (accelerator: string) =>
+      invoke<{ ok: boolean; message?: string }>("global_shortcut_set", {
+        accelerator,
+      }).catch((err) => ({ ok: false, message: toErrorMessage(err) })),
+    suspendGlobalShortcutsForRecording: async () => {
+      await invoke<void>("global_shortcut_suspend").catch(() => {});
+    },
+    resumeGlobalShortcutsAfterRecording: async () => {
+      await invoke<void>("global_shortcut_resume").catch(() => {});
+    },
 
     // --- Lifecycle & Events ---
     quitApp: () => {
@@ -1246,6 +1257,7 @@ async function bootstrapTauriBridge(): Promise<void> {
       embeddingBuiltinLoad: () => unsupportedError(),
       embeddingBuiltinClearCache: () => unsupportedError(),
       onEmbeddingLoadProgress: noopUnsub,
+      onEmbeddingRetryStatus: noopUnsub,
       threadList: async () => [],
       threadCreate: async () => "",
       threadRename: async () => {},

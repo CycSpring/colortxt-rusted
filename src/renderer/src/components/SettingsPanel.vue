@@ -678,6 +678,8 @@ function resetVectorModelDraft() {
       ...structuredClone(def.embedding),
       builtinModelCacheDir: resolveDefaultBuiltinModelCacheDirSync(),
     },
+    chunkTargetTokens: def.chunkTargetTokens,
+    chunkOverlapRatio: def.chunkOverlapRatio,
     ragTopK: def.ragTopK,
   };
 }

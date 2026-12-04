@@ -16,8 +16,61 @@ import {
   AI_SYSTEM_PROMPT_PRESET_NONE_ID,
   type SystemPromptExtraMode,
 } from "./aiSystemPromptPresets";
+import {
+  BUILTIN_EMBEDDING_BATCH_SIZE,
+  DEFAULT_CHUNK_OVERLAP_RATIO,
+  DEFAULT_CHUNK_TARGET_TOKENS,
+  DEFAULT_REMOTE_EMBEDDING_BATCH_SIZE,
+  DEFAULT_REMOTE_EMBEDDING_DELAY_MS,
+  DEFAULT_REMOTE_EMBEDDING_ENCODING_FORMAT,
+  DEFAULT_REMOTE_EMBEDDING_MAX_QPM,
+  DEFAULT_REMOTE_EMBEDDING_MAX_RETRIES,
+  DEFAULT_REMOTE_EMBEDDING_SEND_DIMENSIONS,
+  DEFAULT_REMOTE_EMBEDDING_TIMEOUT_MS,
+  REMOTE_EMBEDDING_BATCH_SIZE_MAX,
+  REMOTE_EMBEDDING_BATCH_SIZE_MIN,
+  normalizeRemoteEmbeddingParams,
+  type RemoteEmbeddingEncodingFormat,
+} from "./aiEmbeddingParams";
 
 export type { SystemPromptExtraMode } from "./aiSystemPromptPresets";
+export {
+  AI_EMBEDDING_RETRY_STATUS_IPC,
+  BUILTIN_EMBEDDING_BATCH_SIZE,
+  CHUNK_OVERLAP_RATIO_MAX,
+  CHUNK_OVERLAP_RATIO_MIN,
+  CHUNK_TARGET_TOKENS_MAX,
+  CHUNK_TARGET_TOKENS_MIN,
+  DEFAULT_CHUNK_OVERLAP_RATIO,
+  DEFAULT_CHUNK_TARGET_TOKENS,
+  DEFAULT_REMOTE_EMBEDDING_BATCH_SIZE,
+  DEFAULT_REMOTE_EMBEDDING_DELAY_MS,
+  DEFAULT_REMOTE_EMBEDDING_ENCODING_FORMAT,
+  DEFAULT_REMOTE_EMBEDDING_MAX_QPM,
+  DEFAULT_REMOTE_EMBEDDING_MAX_RETRIES,
+  DEFAULT_REMOTE_EMBEDDING_SEND_DIMENSIONS,
+  DEFAULT_REMOTE_EMBEDDING_TIMEOUT_MS,
+  DEFAULT_REMOTE_EMBEDDING_TUNABLE_PARAMS,
+  REMOTE_EMBEDDING_BATCH_SIZE_MAX,
+  REMOTE_EMBEDDING_BATCH_SIZE_MIN,
+  REMOTE_EMBEDDING_DELAY_MS_MAX,
+  REMOTE_EMBEDDING_DELAY_MS_MIN,
+  REMOTE_EMBEDDING_MAX_QPM_MAX,
+  REMOTE_EMBEDDING_MAX_QPM_MIN,
+  REMOTE_EMBEDDING_MAX_RETRIES_MAX,
+  REMOTE_EMBEDDING_MAX_RETRIES_MIN,
+  REMOTE_EMBEDDING_TIMEOUT_MS_MAX,
+  REMOTE_EMBEDDING_TIMEOUT_MS_MIN,
+  isRemoteEmbeddingEncodingFormat,
+  normalizeChunkOverlapRatio,
+  normalizeChunkTargetTokens,
+  normalizeRemoteEmbeddingParams,
+  resolveEffectiveEmbeddingSpacingMs,
+  type AIEmbeddingRetryReason,
+  type AIEmbeddingRetryStatusEvent,
+  type RemoteEmbeddingEncodingFormat,
+  type RemoteEmbeddingTunableParams,
+} from "./aiEmbeddingParams";
 
 export interface AIChatEndpoint {
   baseUrl: string;
@@ -75,13 +128,6 @@ export function normalizeTokenPricePerMillion(
 
 export type EmbeddingProvider = "remote" | "builtin";
 
-/** 内置本地嵌入每批条数（固定，不可配置） */
-export const BUILTIN_EMBEDDING_BATCH_SIZE = 20;
-/** 远程 API 嵌入默认每批条数 */
-export const DEFAULT_REMOTE_EMBEDDING_BATCH_SIZE = 10;
-export const REMOTE_EMBEDDING_BATCH_SIZE_MIN = 1;
-export const REMOTE_EMBEDDING_BATCH_SIZE_MAX = 64;
-
 export interface AIEmbeddingEndpoint {
   provider: EmbeddingProvider;
   /** OpenAI 兼容 Base URL；拉模型与嵌入分别派生为 `{baseUrl}/models`、`{baseUrl}/embeddings` */
@@ -91,6 +137,18 @@ export interface AIEmbeddingEndpoint {
   remoteModel: string;
   /** 远程 API 单次请求 `input` 条数上限（仅 provider=remote 生效） */
   remoteEmbedBatchSize: number;
+  /** 远程 API 每分钟请求上限（QPM）；0 表示不限制，>0 时同端点请求最小间隔 ceil(60000 / maxQpm) ms */
+  remoteEmbedMaxQpm: number;
+  /** 远程 API 批间最小请求间隔（ms）；0 表示不额外等待 */
+  remoteEmbedDelayMs: number;
+  /** 远程 API 429/408/5xx/瞬时网络错误自动重试次数（0 表示不重试） */
+  remoteEmbedMaxRetries: number;
+  /** 远程 API 单次 HTTP 请求超时（ms） */
+  remoteEmbedTimeoutMs: number;
+  /** 远程 API 请求体 `encoding_format`："auto" 不传该字段；"float" 传 float；"base64" 传 base64 并解码 float32 */
+  remoteEmbedEncodingFormat: RemoteEmbeddingEncodingFormat;
+  /** 是否在远程 API 请求体中传递 `dimensions`（固定维度模型如 BAAI/bge-m3 需保持 false） */
+  remoteEmbedSendDimensions: boolean;
   /** 内置本地模型目录 id（如 bge-small-zh-v1.5） */
   builtinModel: string;
   dimension: number;
@@ -801,12 +859,18 @@ export interface AIChatStreamPayload {
   chatModelOverride?: string;
 }
 
-const DEFAULT_EMBEDDING_ENDPOINT: AIEmbeddingEndpoint = {
+export const DEFAULT_EMBEDDING_ENDPOINT: AIEmbeddingEndpoint = {
   provider: "builtin",
   baseUrl: DEFAULT_EMBEDDING_REMOTE_BASE_URL,
   apiKey: "",
   remoteModel: "",
   remoteEmbedBatchSize: DEFAULT_REMOTE_EMBEDDING_BATCH_SIZE,
+  remoteEmbedMaxQpm: DEFAULT_REMOTE_EMBEDDING_MAX_QPM,
+  remoteEmbedDelayMs: DEFAULT_REMOTE_EMBEDDING_DELAY_MS,
+  remoteEmbedMaxRetries: DEFAULT_REMOTE_EMBEDDING_MAX_RETRIES,
+  remoteEmbedTimeoutMs: DEFAULT_REMOTE_EMBEDDING_TIMEOUT_MS,
+  remoteEmbedEncodingFormat: DEFAULT_REMOTE_EMBEDDING_ENCODING_FORMAT,
+  remoteEmbedSendDimensions: DEFAULT_REMOTE_EMBEDDING_SEND_DIMENSIONS,
   builtinModel: DEFAULT_BUILTIN_EMBEDDING_MODEL_ID,
   dimension: 512,
   hfRemoteHost: DEFAULT_HF_REMOTE_HOST,
@@ -828,18 +892,14 @@ export function normalizeEmbeddingEndpoint(
   if (typeof o.baseUrl === "string") d.baseUrl = o.baseUrl;
   if (typeof o.apiKey === "string") d.apiKey = o.apiKey;
   if (typeof o.remoteModel === "string") d.remoteModel = o.remoteModel;
-  if (
-    typeof o.remoteEmbedBatchSize === "number" &&
-    Number.isFinite(o.remoteEmbedBatchSize)
-  ) {
-    d.remoteEmbedBatchSize = Math.min(
-      REMOTE_EMBEDDING_BATCH_SIZE_MAX,
-      Math.max(
-        REMOTE_EMBEDDING_BATCH_SIZE_MIN,
-        Math.trunc(o.remoteEmbedBatchSize),
-      ),
-    );
-  }
+  const remoteParams = normalizeRemoteEmbeddingParams(o);
+  d.remoteEmbedBatchSize = remoteParams.remoteEmbedBatchSize;
+  d.remoteEmbedMaxQpm = remoteParams.remoteEmbedMaxQpm;
+  d.remoteEmbedDelayMs = remoteParams.remoteEmbedDelayMs;
+  d.remoteEmbedMaxRetries = remoteParams.remoteEmbedMaxRetries;
+  d.remoteEmbedTimeoutMs = remoteParams.remoteEmbedTimeoutMs;
+  d.remoteEmbedEncodingFormat = remoteParams.remoteEmbedEncodingFormat;
+  d.remoteEmbedSendDimensions = remoteParams.remoteEmbedSendDimensions;
   if (typeof o.builtinModel === "string") d.builtinModel = o.builtinModel;
   if (typeof o.dimension === "number" && Number.isFinite(o.dimension)) {
     d.dimension = o.dimension;
@@ -894,9 +954,9 @@ export const defaultAIConfig: AIConfig = {
     tokenPricePerMillion: { ...EMPTY_TOKEN_PRICE_PER_MILLION },
   },
   embedding: structuredClone(DEFAULT_EMBEDDING_ENDPOINT),
-  chunkTargetTokens: 300,
+  chunkTargetTokens: DEFAULT_CHUNK_TARGET_TOKENS,
   chunkMinTokens: 50,
-  chunkOverlapRatio: 0.2,
+  chunkOverlapRatio: DEFAULT_CHUNK_OVERLAP_RATIO,
   ragTopK: 5,
   quickQuestions: [...DEFAULT_AI_QUICK_QUESTIONS],
   showTokenUsage: true,

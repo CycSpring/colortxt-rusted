@@ -1,9 +1,24 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { AIConfig } from "@shared/aiTypes";
+import type {
+  AIConfig,
+  RemoteEmbeddingEncodingFormat,
+} from "@shared/aiTypes";
 import {
+  CHUNK_OVERLAP_RATIO_MAX,
+  CHUNK_OVERLAP_RATIO_MIN,
+  CHUNK_TARGET_TOKENS_MAX,
+  CHUNK_TARGET_TOKENS_MIN,
   REMOTE_EMBEDDING_BATCH_SIZE_MAX,
   REMOTE_EMBEDDING_BATCH_SIZE_MIN,
+  REMOTE_EMBEDDING_DELAY_MS_MAX,
+  REMOTE_EMBEDDING_DELAY_MS_MIN,
+  REMOTE_EMBEDDING_MAX_QPM_MAX,
+  REMOTE_EMBEDDING_MAX_QPM_MIN,
+  REMOTE_EMBEDDING_MAX_RETRIES_MAX,
+  REMOTE_EMBEDDING_MAX_RETRIES_MIN,
+  REMOTE_EMBEDDING_TIMEOUT_MS_MAX,
+  REMOTE_EMBEDDING_TIMEOUT_MS_MIN,
 } from "@shared/aiTypes";
 import {
   BUILTIN_EMBEDDING_MODELS,
@@ -40,6 +55,33 @@ const modelValue = defineModel<AIConfig>({ required: true });
 
 const { secretStorageHint } = useSecretStorageHint();
 
+const EMBEDDING_MODEL_NAME_RE = /embed|bge|e5|m3e|bce|gte|jina|nomic/i;
+const RERANK_MODEL_NAME_RE = /rerank/i;
+const LOCAL_ENDPOINT_URL_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(\/|$)/i;
+
+function isLikelyEmbeddingModelId(modelId: string): boolean {
+  const t = modelId.trim();
+  return (
+    Boolean(t) &&
+    EMBEDDING_MODEL_NAME_RE.test(t) &&
+    !RERANK_MODEL_NAME_RE.test(t)
+  );
+}
+
+function sortEmbeddingModelsFirst(models: readonly string[]): string[] {
+  const embedModels: string[] = [];
+  const otherModels: string[] = [];
+  for (const m of models) {
+    if (isLikelyEmbeddingModelId(m)) embedModels.push(m);
+    else otherModels.push(m);
+  }
+  return [...embedModels, ...otherModels];
+}
+
+function isLocalEndpointUrl(baseUrl: string): boolean {
+  return LOCAL_ENDPOINT_URL_RE.test(baseUrl.trim());
+}
+
 /** 留空时实际使用的绝对路径，用作输入框 placeholder */
 const builtinModelCacheDirPlaceholder = computed(() => {
   const p = resolveDefaultBuiltinModelCacheDirSync().trim();
@@ -71,6 +113,8 @@ const embedProviderPresetId = computed(() => {
   );
 });
 
+const isBaishanPreset = computed(() => embedProviderPresetId.value === "baishan");
+
 const embedProviderDisplayLabel = computed(() => {
   const id = embedProviderPresetId.value;
   if (!id) return "";
@@ -85,6 +129,13 @@ function onEmbedProviderPresetSelect(id: string) {
   }
   const hit = CHAT_API_PROVIDER_PRESETS.find((p) => p.id === id && !p.custom);
   if (hit?.baseUrl.trim()) modelValue.value.embedding.baseUrl = hit.baseUrl;
+  if (id === "baishan") {
+    if (!modelValue.value.embedding.remoteModel.trim()) {
+      embedModelOptions.value = ["BAAI/bge-m3"];
+      modelValue.value.embedding.dimension = 1024;
+    }
+    modelValue.value.embedding.remoteEmbedSendDimensions = false;
+  }
 }
 
 watch(
@@ -120,6 +171,15 @@ function buildRemoteEmbeddingIpcDraft() {
     provider: "remote" as const,
     baseUrl: e.baseUrl,
     apiKey: e.apiKey,
+    remoteModel: e.remoteModel,
+    dimension: e.dimension,
+    remoteEmbedBatchSize: e.remoteEmbedBatchSize,
+    remoteEmbedMaxQpm: e.remoteEmbedMaxQpm,
+    remoteEmbedDelayMs: e.remoteEmbedDelayMs,
+    remoteEmbedMaxRetries: e.remoteEmbedMaxRetries,
+    remoteEmbedTimeoutMs: e.remoteEmbedTimeoutMs,
+    remoteEmbedEncodingFormat: e.remoteEmbedEncodingFormat,
+    remoteEmbedSendDimensions: e.remoteEmbedSendDimensions,
   };
 }
 
@@ -177,6 +237,88 @@ const providerDisplayLabel = computed(() => {
   return hit?.label ?? modelValue.value.embedding.provider;
 });
 
+const encodingFormatOptions: {
+  id: RemoteEmbeddingEncodingFormat;
+  label: string;
+  description: string;
+}[] = [
+  {
+    id: "float",
+    label: "float（默认）",
+    description: "标准浮点数组，绝大多数服务商均支持",
+  },
+  {
+    id: "auto",
+    label: "自动（不传）",
+    description: "请求体省略 encoding_format，由服务端决定",
+  },
+  {
+    id: "base64",
+    label: "base64",
+    description: "Base64 float32 传输，大批量时体积更小",
+  },
+];
+
+const encodingFormatSelectItems = computed((): CustomSelectItem[] =>
+  encodingFormatOptions.map((o) => ({
+    kind: "item",
+    id: o.id,
+    label: o.label,
+    description: o.description,
+  })),
+);
+
+const encodingFormatDisplayLabel = computed(() => {
+  const cur = modelValue.value.embedding.remoteEmbedEncodingFormat;
+  return encodingFormatOptions.find((o) => o.id === cur)?.label ?? cur;
+});
+
+const REMOTE_EMBED_TIMEOUT_SEC_MIN = Math.round(
+  REMOTE_EMBEDDING_TIMEOUT_MS_MIN / 1000,
+);
+const REMOTE_EMBED_TIMEOUT_SEC_MAX = Math.round(
+  REMOTE_EMBEDDING_TIMEOUT_MS_MAX / 1000,
+);
+
+const remoteEmbedTimeoutSec = computed<number>({
+  get: () =>
+    Math.min(
+      REMOTE_EMBED_TIMEOUT_SEC_MAX,
+      Math.max(
+        REMOTE_EMBED_TIMEOUT_SEC_MIN,
+        Math.round(modelValue.value.embedding.remoteEmbedTimeoutMs / 1000),
+      ),
+    ),
+  set: (sec) => {
+    const clampedSec = Math.min(
+      REMOTE_EMBED_TIMEOUT_SEC_MAX,
+      Math.max(REMOTE_EMBED_TIMEOUT_SEC_MIN, Math.round(sec)),
+    );
+    modelValue.value.embedding.remoteEmbedTimeoutMs = clampedSec * 1000;
+  },
+});
+
+const CHUNK_OVERLAP_PERCENT_MIN = Math.round(CHUNK_OVERLAP_RATIO_MIN * 100);
+const CHUNK_OVERLAP_PERCENT_MAX = Math.round(CHUNK_OVERLAP_RATIO_MAX * 100);
+
+const chunkOverlapPercent = computed<number>({
+  get: () =>
+    Math.min(
+      CHUNK_OVERLAP_PERCENT_MAX,
+      Math.max(
+        CHUNK_OVERLAP_PERCENT_MIN,
+        Math.round(modelValue.value.chunkOverlapRatio * 100),
+      ),
+    ),
+  set: (pct) => {
+    const clamped = Math.min(
+      CHUNK_OVERLAP_PERCENT_MAX,
+      Math.max(CHUNK_OVERLAP_PERCENT_MIN, Math.round(pct)),
+    );
+    modelValue.value.chunkOverlapRatio = Math.round(clamped) / 100;
+  },
+});
+
 const builtinModelScrollItems = computed((): CustomSelectItem[] =>
   BUILTIN_EMBEDDING_MODELS.map((m) => ({
     kind: "item",
@@ -195,7 +337,20 @@ const embedEndpointFingerprint = computed(() => {
   if (e.provider === "builtin") {
     return `${e.provider}\0${e.builtinModel.trim()}\0${e.dimension}\0${e.builtinModelCacheDir}\0${e.hfRemoteHost}`;
   }
-  return `${e.provider}\0${e.baseUrl.trim()}\0${e.apiKey}\0${e.remoteModel.trim()}\0${e.dimension}`;
+  return [
+    e.provider,
+    e.baseUrl.trim(),
+    e.apiKey,
+    e.remoteModel.trim(),
+    e.dimension,
+    e.remoteEmbedBatchSize,
+    e.remoteEmbedMaxQpm,
+    e.remoteEmbedDelayMs,
+    e.remoteEmbedMaxRetries,
+    e.remoteEmbedTimeoutMs,
+    e.remoteEmbedEncodingFormat,
+    e.remoteEmbedSendDimensions ? "1" : "0",
+  ].join("\0");
 });
 
 const embedModelDisplayLabel = computed(() => {
@@ -310,15 +465,23 @@ async function refreshEmbedModels(opts?: { pullDone?: AppPullFlashDone }) {
       ok = true;
     } else {
       const r = await window.colorTxt.ai.modelsList({
-        ...buildRemoteEmbeddingIpcDraft(),
+        provider: "remote",
+        baseUrl: modelValue.value.embedding.baseUrl,
+        apiKey: modelValue.value.embedding.apiKey,
       });
       ok = r.ok;
       if (r.ok) {
-        embedModelOptions.value = r.models;
-        if (!modelValue.value.embedding.remoteModel.trim() && r.models.length > 0) {
-          modelValue.value.embedding.remoteModel = r.models[0];
+        const sorted = sortEmbeddingModelsFirst(r.models);
+        embedModelOptions.value = sorted;
+        if (!modelValue.value.embedding.remoteModel.trim()) {
+          const firstEmbedding = sorted.find(isLikelyEmbeddingModelId);
+          if (firstEmbedding) {
+            modelValue.value.embedding.remoteModel = firstEmbedding;
+          }
         }
-      } else embedModelOptions.value = [];
+      } else {
+        embedModelOptions.value = [];
+      }
     }
   } finally {
     embedModelsLoading.value = false;
@@ -365,9 +528,7 @@ async function probeEmbedDimension(opts?: { auto?: boolean }) {
           }
         : {
             ...buildRemoteEmbeddingIpcDraft(),
-            provider: e.provider,
             builtinModel: e.builtinModel,
-            remoteModel: e.remoteModel,
           },
     );
     if (isEmbedProbeStale(seq, targetModel)) return;
@@ -398,6 +559,7 @@ async function probeEmbedDimension(opts?: { auto?: boolean }) {
   }
 }
 
+/** 仅在修改远程模型时重置探测态；不在逐字输入时自动请求，避免浪费 QPM 额度与触发 429 */
 watch(
   () => modelValue.value.embedding.remoteModel,
   (model, prev) => {
@@ -410,10 +572,18 @@ watch(
       embedProbeFlashTimer = null;
     }
     embedProbeFlashPhase.value = "idle";
-    if (!model.trim()) return;
-    void probeEmbedDimension({ auto: true });
   },
 );
+
+/** 从下拉建议选中模型时，如已配置地址与密钥（或本地地址），静默自动探测一次维度 */
+function onRemoteEmbedModelPicked(pickedModel: string) {
+  if (isBuiltin.value || !pickedModel.trim()) return;
+  const e = modelValue.value.embedding;
+  const url = e.baseUrl.trim();
+  if (!url) return;
+  if (!e.apiKey.trim() && !isLocalEndpointUrl(url)) return;
+  void probeEmbedDimension({ auto: true });
+}
 
 async function downloadBuiltinModel() {
   if (builtinDownloadBusy.value) return;
@@ -476,11 +646,10 @@ async function runEmbedConnectionTest(): Promise<ConnectionTestResult> {
   if (r.ok) return { ok: true };
   return { ok: false, error: r.error };
 }
-
 </script>
 
 <template>
-<div class="settingsBody">
+  <div class="settingsBody">
     <section class="aiSection aiSection--compact">
       <div class="aiMasterToggleRow">
         <span class="settingsLabel aiMasterToggleLabel">启用向量模型</span>
@@ -493,6 +662,7 @@ async function runEmbedConnectionTest(): Promise<ConnectionTestResult> {
         启用后，可建立书籍语义索引，供「AI 阅读助手」与「角色卡」检索与引用。
       </p>
     </section>
+
     <template v-if="modelValue.embeddingEnabled">
       <section class="aiSection">
         <h3 class="aiSectionTitle">嵌入模型（RAG）</h3>
@@ -664,10 +834,15 @@ async function runEmbedConnectionTest(): Promise<ConnectionTestResult> {
                   <ApiEndpointInput
                     v-model="modelValue.embedding.remoteModel"
                     :suggestions="embedModelOptions"
-                    placeholder="输入模型 ID…"
+                    :placeholder="
+                      isBaishanPreset
+                        ? '推荐：BAAI/bge-m3（1024 维）'
+                        : '输入模型 ID…'
+                    "
                     input-class="vecRowStretchInput vecRemoteModelInput"
                     aria-label="嵌入模型"
                     :scroll-max-height="260"
+                    @select="onRemoteEmbedModelPicked"
                   />
                   <AppPullFlashButton
                     ref="embedPullBtnRef"
@@ -682,6 +857,11 @@ async function runEmbedConnectionTest(): Promise<ConnectionTestResult> {
                 </div>
               </div>
             </div>
+            <p v-if="isBaishanPreset" class="aiMasterHint">
+              白山智算推荐模型 <code>BAAI/bge-m3</code>（固定 1024 维）：请保持下方「请求体传递
+              <code>dimensions</code>」关闭；长篇小说建索引若触发 429 限流，建议设置 QPM 上限（如
+              20～60）并调大「分块目标 Token」（如 800～1500）。
+            </p>
             <p class="aiMasterHint">
               向量模型通常带有 <code>embedding</code><code>embed</code><code>bge</code> 等关键词。
             </p>
@@ -689,66 +869,241 @@ async function runEmbedConnectionTest(): Promise<ConnectionTestResult> {
               如果模型列表里没有向量模型，可能是服务商暂时还不支持嵌入模型，或者需要手动输入 <code>模型 ID</code>。
             </p>
             <p class="aiMasterHint">
-              建议使用 <code>BGE Small ZH v1.5</code
+              建议使用 <code>BAAI/bge-m3</code><code>BGE Small ZH v1.5</code
               ><code>Multilingual E5 Small</code> 等支持 <b>中文</b> 的嵌入模型。
             </p>
           </div>
+
           <div class="settingsRow">
             <div class="settingsRowMain settingsRowMain--baseline">
               <span class="settingsLabel"
-                >单次嵌入条数（{{
-                  modelValue.embedding.remoteEmbedBatchSize
-                }}）</span
+                >向量维度（{{ modelValue.embedding.dimension }}）</span
               >
-              <NumericInput
-                v-model="modelValue.embedding.remoteEmbedBatchSize"
-                :min="REMOTE_EMBEDDING_BATCH_SIZE_MIN"
-                :max="REMOTE_EMBEDDING_BATCH_SIZE_MAX"
-                integer
-              />
+              <div class="embedDimRow">
+                <NumericInput
+                  v-model="modelValue.embedding.dimension"
+                  :min="64"
+                  :max="8192"
+                  integer
+                />
+                <button
+                  type="button"
+                  class="btn"
+                  :class="{
+                    success: embedProbeFlashPhase === 'success',
+                    danger: embedProbeFlashPhase === 'fail',
+                  }"
+                  :disabled="embedProbeFlashPhase === 'loading'"
+                  title="向服务端请求一次最短嵌入，按返回向量长度填入"
+                  @click="probeEmbedDimension()"
+                >
+                  <span
+                    class="iconSvg"
+                    :class="{
+                      'iconSvg--spinning': embedProbeFlashPhase === 'loading',
+                    }"
+                    v-html="embedProbeIconHtml"
+                  />
+                  自动检测
+                </button>
+              </div>
             </div>
             <p class="settingsHint">
-              建立向量索引时，每批向远程接口提交的文本块数量；不能超过服务商限制，否则会返回 HTTP 400。
+              多数 OpenAI 兼容接口会返回完整向量，可通过「自动检测」填入维度。<br />修改「向量维度」将清空已建索引。
             </p>
           </div>
         </template>
+      </section>
 
-        <div v-if="!isBuiltin" class="settingsRow">
+      <section v-if="!isBuiltin" class="aiSection">
+        <h3 class="aiSectionTitle">远程请求与限流控制</h3>
+
+        <div class="settingsRow">
           <div class="settingsRowMain settingsRowMain--baseline">
             <span class="settingsLabel"
-              >向量维度（{{ modelValue.embedding.dimension }}）</span
+              >单次嵌入条数（{{
+                modelValue.embedding.remoteEmbedBatchSize
+              }}）</span
             >
-            <div class="embedDimRow">
-              <NumericInput
-                v-model="modelValue.embedding.dimension"
-                :min="64"
-                :max="8192"
-                integer
-              />
-              <button
-                type="button"
-                class="btn"
-                :class="{
-                  success: embedProbeFlashPhase === 'success',
-                  danger: embedProbeFlashPhase === 'fail',
-                }"
-                :disabled="embedProbeFlashPhase === 'loading'"
-                title="向服务端请求一次最短嵌入，按返回向量长度填入"
-                @click="probeEmbedDimension()"
-              >
-                <span
-                  class="iconSvg"
-                  :class="{
-                    'iconSvg--spinning': embedProbeFlashPhase === 'loading',
-                  }"
-                  v-html="embedProbeIconHtml"
-                />
-                自动检测
-              </button>
-            </div>
+            <NumericInput
+              v-model="modelValue.embedding.remoteEmbedBatchSize"
+              :min="REMOTE_EMBEDDING_BATCH_SIZE_MIN"
+              :max="REMOTE_EMBEDDING_BATCH_SIZE_MAX"
+              integer
+              aria-label="单次嵌入条数"
+            />
           </div>
           <p class="settingsHint">
-            多数 OpenAI 兼容接口会返回完整向量，可通过「自动检测」填入维度。<br />修改「向量维度」将清空已建索引。
+            每批向远程接口提交的文本块数量（{{ REMOTE_EMBEDDING_BATCH_SIZE_MIN }}～{{
+              REMOTE_EMBEDDING_BATCH_SIZE_MAX
+            }}）；适当调大可显著减少请求次数，但不得超过服务商单次上限。
+          </p>
+        </div>
+
+        <div class="settingsRow">
+          <div class="settingsRowMain settingsRowMain--baseline">
+            <span class="settingsLabel"
+              >每分钟请求上限 / QPM（{{
+                modelValue.embedding.remoteEmbedMaxQpm === 0
+                  ? "不限"
+                  : modelValue.embedding.remoteEmbedMaxQpm
+              }}）</span
+            >
+            <NumericInput
+              v-model="modelValue.embedding.remoteEmbedMaxQpm"
+              :min="REMOTE_EMBEDDING_MAX_QPM_MIN"
+              :max="REMOTE_EMBEDDING_MAX_QPM_MAX"
+              integer
+              aria-label="每分钟请求上限（QPM）"
+            />
+          </div>
+          <p class="settingsHint">
+            设为 0 表示不主动限速；若服务商限制 QPM 触发 HTTP 429，建议设为 20～60（例如 30 表示每 2 秒最多发送 1 批）。
+          </p>
+        </div>
+
+        <div class="settingsRow">
+          <div class="settingsRowMain settingsRowMain--baseline">
+            <span class="settingsLabel"
+              >批间请求间隔（{{
+                modelValue.embedding.remoteEmbedDelayMs
+              }} ms）</span
+            >
+            <NumericInput
+              v-model="modelValue.embedding.remoteEmbedDelayMs"
+              :min="REMOTE_EMBEDDING_DELAY_MS_MIN"
+              :max="REMOTE_EMBEDDING_DELAY_MS_MAX"
+              integer
+              aria-label="批间请求间隔（毫秒）"
+            />
+          </div>
+          <p class="settingsHint">
+            相邻两批请求间的最小等待毫秒数（0～{{
+              REMOTE_EMBEDDING_DELAY_MS_MAX
+            }}）；与「每分钟请求上限（QPM）」同时设置时取较长间隔。
+          </p>
+        </div>
+
+        <div class="settingsRow">
+          <div class="settingsRowMain settingsRowMain--baseline">
+            <span class="settingsLabel"
+              >429 / 5xx 自动重试次数（{{
+                modelValue.embedding.remoteEmbedMaxRetries
+              }}）</span
+            >
+            <NumericInput
+              v-model="modelValue.embedding.remoteEmbedMaxRetries"
+              :min="REMOTE_EMBEDDING_MAX_RETRIES_MIN"
+              :max="REMOTE_EMBEDDING_MAX_RETRIES_MAX"
+              integer
+              aria-label="429/5xx 自动重试次数"
+            />
+          </div>
+          <p class="settingsHint">
+            遇到 HTTP 429 限流、408 超时、5xx 或网络抖动时自动指数退避重试（默认 5 次，设为 0 关闭重试）。
+          </p>
+        </div>
+
+        <div class="settingsRow">
+          <div class="settingsRowMain settingsRowMain--baseline">
+            <span class="settingsLabel"
+              >单次请求超时（{{ remoteEmbedTimeoutSec }} 秒）</span
+            >
+            <NumericInput
+              v-model="remoteEmbedTimeoutSec"
+              :min="REMOTE_EMBED_TIMEOUT_SEC_MIN"
+              :max="REMOTE_EMBED_TIMEOUT_SEC_MAX"
+              integer
+              aria-label="单次请求超时（秒）"
+            />
+          </div>
+          <p class="settingsHint">
+            单批嵌入请求的超时等待时长（{{ REMOTE_EMBED_TIMEOUT_SEC_MIN }}～{{
+              REMOTE_EMBED_TIMEOUT_SEC_MAX
+            }} 秒）；大批量或高延迟接口可适当调大。
+          </p>
+        </div>
+
+        <div class="settingsRow">
+          <div class="settingsRowMain settingsRowMain--baseline">
+            <span class="settingsLabel short">向量编码格式</span>
+            <AppCustomSelect
+              class="vecProviderSelect"
+              :model-value="modelValue.embedding.remoteEmbedEncodingFormat"
+              :display-label="encodingFormatDisplayLabel"
+              placeholder="选择编码格式…"
+              :fixed-top-items="selectListsEmpty"
+              :scroll-items="encodingFormatSelectItems"
+              :fixed-bottom-items="selectListsEmpty"
+              :scroll-max-height="240"
+              ariaLabel="向量编码格式"
+              @update:model-value="
+                modelValue.embedding.remoteEmbedEncodingFormat =
+                  $event as RemoteEmbeddingEncodingFormat
+              "
+            />
+          </div>
+          <p class="settingsHint">
+            若接口不接受 <code>encoding_format</code> 字段可切换为「自动（不传）」。
+          </p>
+        </div>
+
+        <div class="settingsRow">
+          <div class="settingsRowMain">
+            <span class="settingsLabel">请求体传递 dimensions</span>
+            <SwitchToggle
+              v-model="modelValue.embedding.remoteEmbedSendDimensions"
+              aria-label="请求体传递 dimensions"
+            />
+          </div>
+          <p class="settingsHint">
+            <code>BAAI/bge-m3</code> 等固定维度模型请保持关闭（开启可能报错）；仅 OpenAI
+            <code>text-embedding-3</code> 等支持自定义降维的模型按需开启。
+          </p>
+        </div>
+      </section>
+
+      <section class="aiSection">
+        <h3 class="aiSectionTitle">分块与检索参数</h3>
+
+        <div class="settingsRow">
+          <div class="settingsRowMain settingsRowMain--baseline">
+            <span class="settingsLabel"
+              >分块目标 Token（{{ modelValue.chunkTargetTokens }}）</span
+            >
+            <NumericInput
+              v-model="modelValue.chunkTargetTokens"
+              :min="CHUNK_TARGET_TOKENS_MIN"
+              :max="CHUNK_TARGET_TOKENS_MAX"
+              integer
+              aria-label="分块目标 Token"
+            />
+          </div>
+          <p class="settingsHint">
+            建立索引时每个文本块的目标长度（{{ CHUNK_TARGET_TOKENS_MIN }}～{{
+              CHUNK_TARGET_TOKENS_MAX
+            }}，默认 300）。调大可显著减少长篇小说请求次数、降低 429 概率（如 <code>BAAI/bge-m3</code>
+            建议 800～1500）；修改后需重建索引生效。
+          </p>
+        </div>
+
+        <div class="settingsRow">
+          <div class="settingsRowMain settingsRowMain--baseline">
+            <span class="settingsLabel"
+              >分块重叠比例（{{ chunkOverlapPercent }}%）</span
+            >
+            <NumericInput
+              v-model="chunkOverlapPercent"
+              :min="CHUNK_OVERLAP_PERCENT_MIN"
+              :max="CHUNK_OVERLAP_PERCENT_MAX"
+              integer
+              aria-label="分块重叠比例（%）"
+            />
+          </div>
+          <p class="settingsHint">
+            相邻分块保留的上下文重叠比例（{{ CHUNK_OVERLAP_PERCENT_MIN }}%～{{
+              CHUNK_OVERLAP_PERCENT_MAX
+            }}%，默认 20%）；调低可减少总分块数。
           </p>
         </div>
 
@@ -762,6 +1117,7 @@ async function runEmbedConnectionTest(): Promise<ConnectionTestResult> {
               :min="1"
               :max="20"
               integer
+              aria-label="检索原文条数"
             />
           </div>
           <p class="settingsHint">
@@ -879,7 +1235,6 @@ async function runEmbedConnectionTest(): Promise<ConnectionTestResult> {
   min-width: 0;
   max-width: 100%;
 }
-
 
 .vecRowField {
   flex: 1 1 65%;
@@ -1012,6 +1367,7 @@ async function runEmbedConnectionTest(): Promise<ConnectionTestResult> {
 .aiModelSelect--full {
   flex: 1 1 100%;
 }
+
 .embedDimRow {
   display: flex;
   flex-wrap: wrap;

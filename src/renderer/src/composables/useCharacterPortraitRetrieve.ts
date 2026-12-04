@@ -127,6 +127,7 @@ export function useCharacterPortraitRetrieve(opts: {
   >("idle");
   const retrieveIndexEmbedCurrent = ref(0);
   const retrieveIndexEmbedTotal = ref(0);
+  const retrieveIndexStatusNote = ref("");
   const retrieveIndexError = ref("");
   const retrieveIndexAbort = shallowRef<AbortController | null>(null);
 
@@ -304,6 +305,9 @@ export function useCharacterPortraitRetrieve(opts: {
         onEmbedProgress: (cur, tot) => {
           retrieveIndexEmbedTotal.value = tot;
           retrieveIndexEmbedCurrent.value = cur;
+        },
+        onRetryStatus: (note) => {
+          retrieveIndexStatusNote.value = note;
         },
         clearError: () => {
           retrieveIndexError.value = "";
@@ -535,6 +539,7 @@ export function useCharacterPortraitRetrieve(opts: {
     retrieveIndexPhase,
     retrieveIndexEmbedCurrent,
     retrieveIndexEmbedTotal,
+    retrieveIndexStatusNote,
     retrieveIndexError,
     isRetrieveIndexBuilding,
     canRetrieve,
